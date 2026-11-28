@@ -2257,6 +2257,39 @@ public class MutationResolver {
     }
 
     /**
+     * Re-render a character's portrait on top of the existing avatar. The
+     * owner may always regenerate, even for public characters: rendering
+     * mutates the owner's assets. Nonblocking like every auto-portrait call
+     * site — queueing degrades to a logged error, and the completion consumer
+     * swaps the avatar when the new sheet finishes.
+     * Schema: regeneratePortrait(id: ID!): Character!
+     */
+    @Mutation
+    public CompletableFuture<Character> regeneratePortrait(@Name("id") String id) {
+        AuthContext auth = graphQLAuthContext.requireAuth();
+
+        UUID characterId = UUID.fromString(id);
+        CompletableFuture<Character> future = new CompletableFuture<>();
+
+        getCharacterByIdForUser(characterId, auth.getUserId())
+            .onSuccess(character -> {
+                if (!com.eonmux.chatllm.utils.ServiceHelper.isOwner(character.getOwnerId(), auth.getUserId().toString())) {
+                    future.completeExceptionally(new RuntimeException("Access denied"));
+                    return;
+                }
+                imageGenerationService.regeneratePortrait(characterId.toString())
+                    .subscribe().with(
+                        ignored -> {},
+                        err -> log.warn("Portrait regeneration for character {} failed: {}",
+                            characterId, err.getMessage()));
+                future.complete(character);
+            })
+            .onFailure(future::completeExceptionally);
+
+        return future;
+    }
+
+    /**
      * Delete character.
      * Schema: deleteCharacter(id: ID!): Boolean!
      */

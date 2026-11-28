@@ -334,15 +334,63 @@ public class ImageGenerationService {
                     log.info("Character {} already has an avatar or in-flight portrait; skipping auto portrait", characterId);
                     return Uni.createFrom().<Void>voidItem();
                 }
-                // 1024x1024 on purpose: the completion consumer treats a
-                // finished 1024x1024 sheet as the character's face and derives
-                // the eight reference crops from it.
-                return prepareGeneration(null, characterId, null, null,
-                        1024, 1024, "character_portrait", null)
-                    .chain(job -> buildAndSubmitInitialPortrait(job, characterId));
+                return submitInitialPortrait(characterId);
             })
             .onFailure().invoke(err ->
                 log.error("Failed to queue initial portrait for character {}: {}", characterId, err.getMessage()));
+    }
+
+    /**
+     * Re-render a character's portrait on top of the existing avatar.
+     * Unlike {@link #queueInitialPortrait} it does not require the character
+     * to be avatar-less: when the job completes, the completion consumer
+     * points character.avatar at the new 1024x1024 sheet and re-derives the
+     * reference crops, so the old file is simply superseded. Fails (does not
+     * skip) when the character row is gone so the GraphQL caller can surface
+     * the error. Skips when ComfyUI is disabled. The row is
+     * conversation-less, so the completion consumer must tolerate a null
+     * conversationId.
+     */
+    public Uni<Void> regeneratePortrait(String characterId) {
+        if (characterId == null || characterId.isEmpty()) {
+            return Uni.createFrom().voidItem();
+        }
+        if (!config.isComfyuiEnabled()) {
+            log.debug("ComfyUI disabled; not regenerating portrait for character {}", characterId);
+            return Uni.createFrom().voidItem();
+        }
+        return characterExists(characterId)
+            .chain(exists -> {
+                if (!exists) {
+                    return Uni.createFrom().<Void>failure(
+                        new IllegalArgumentException("Character not found: " + characterId));
+                }
+                return submitInitialPortrait(characterId);
+            })
+            .onFailure().invoke(err ->
+                log.error("Failed to regenerate portrait for character {}: {}", characterId, err.getMessage()));
+    }
+
+    /**
+     * Shared submit path for portrait jobs. 1024x1024 on purpose: the
+     * completion consumer treats a finished 1024x1024 sheet as the character's
+     * face and derives the eight reference crops from it.
+     */
+    private Uni<Void> submitInitialPortrait(String characterId) {
+        return prepareGeneration(null, characterId, null, null,
+                1024, 1024, "character_portrait", null)
+            .chain(job -> buildAndSubmitInitialPortrait(job, characterId));
+    }
+
+    /** True when the character row exists. */
+    private Uni<Boolean> characterExists(String characterId) {
+        return pool.preparedQuery("SELECT 1 FROM `character` WHERE characterUUID = ?")
+            .execute(Tuple.of(characterId))
+            .map(rows -> rows.size() > 0)
+            .onFailure().recoverWithItem(err -> {
+                log.warn("Failed to check portrait state for character {}: {}", characterId, err.getMessage());
+                return false;
+            });
     }
 
     /** True when the character has no avatar and no in-flight portrait row. */
