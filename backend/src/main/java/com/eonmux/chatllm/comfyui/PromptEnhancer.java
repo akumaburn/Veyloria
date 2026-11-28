@@ -65,16 +65,16 @@ public class PromptEnhancer {
             // Add trigger-type-specific quality tags
             switch (triggerType != null ? triggerType : "scene_change") {
                 case "scene_change":
-                    positive.append("detailed landscape, environment art, atmospheric lighting, ");
+                    positive.append("photorealistic landscape, natural environment, atmospheric lighting, ");
                     break;
                 case "character_portrait":
-                    positive.append("character portrait, detailed face, expressive eyes, ");
+                    positive.append("photorealistic portrait, realistic skin texture, natural facial features, ");
                     break;
                 case "action_shot":
-                    positive.append("dynamic action scene, motion blur, dramatic lighting, ");
+                    positive.append("dynamic action scene, cinematic motion blur, dramatic natural lighting, ");
                     break;
                 case "item":
-                    positive.append("detailed object, close-up, studio lighting, ");
+                    positive.append("highly detailed object, close-up product photography, studio lighting, ");
                     break;
                 case "map":
                     positive.append("top-down map view, fantasy cartography, detailed, ");
@@ -111,9 +111,11 @@ public class PromptEnhancer {
                 }
             }
 
-            // Add quality tags
-            positive.append(", masterpiece, best quality, highly detailed");
-            negative.append("low quality, blurry, deformed, disfigured, bad anatomy, watermark, text");
+            // Add quality tags. Photorealism wording on purpose: the old
+            // "masterpiece, best quality" set is anime-tag language that pulled
+            // the H3 model into a cartoon look.
+            positive.append(", photorealistic, highly detailed, sharp focus, natural lighting");
+            negative.append("low quality, blurry, deformed, disfigured, bad anatomy, watermark, text, anime, cartoon, illustration, painting, 3d render, cgi, stylized, sketch, drawing, flat color");
 
             return new ImagePrompt(positive.toString(), negative.toString(), refs);
         }));

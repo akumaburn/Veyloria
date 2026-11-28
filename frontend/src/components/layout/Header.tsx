@@ -81,12 +81,18 @@ export const Header = ({
           >
             <MessagesSquare size={20} />
           </button>
-          <span className="flex shrink-0 items-center gap-1.5" aria-label="Veyloria">
+          <button
+            type="button"
+            onClick={() => navigate('/chat')}
+            title="Go to chat"
+            aria-label="Veyloria — go to chat"
+            className="hover:bg-accent flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
             <BrandMark className="scale-75" />
             <span className="hidden text-base font-semibold tracking-tight sm:inline">
               Veyloria<span className="text-brand-orange">_</span>
             </span>
-          </span>
+          </button>
           <nav aria-label="Quick navigation" className="ml-2 hidden items-center gap-0.5 md:flex">
             {[
               { to: '/chat', label: 'Chat' },
