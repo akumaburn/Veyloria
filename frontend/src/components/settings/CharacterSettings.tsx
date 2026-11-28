@@ -111,6 +111,13 @@ export const CharacterSettings = () => {
     return () => clearInterval(interval);
   }, [hasQueuedPortrait, selectedFilter, refreshCharacters]);
 
+  // The editor keeps a snapshot of the character it opened; the list above
+  // refreshes on the interval, so read the live row (status and progress) for
+  // the avatar box from the refreshed list and fall back to the snapshot.
+  const liveEditingCharacter = editingCharacter
+    ? characters.find((c) => c.id === editingCharacter.id) ?? editingCharacter
+    : null;
+
   const { data: alignmentData } = useQuery<AlignmentSummaryData>(
     CHARACTER_ALIGNMENT_SUMMARY_QUERY,
     {
@@ -625,6 +632,8 @@ export const CharacterSettings = () => {
               }
             : null
         }
+        portraitStatus={liveEditingCharacter?.portraitStatus ?? null}
+        portraitProgress={liveEditingCharacter?.portraitProgress ?? null}
         onCancel={() => setShowEditor(false)}
       />
     </div>

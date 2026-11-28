@@ -71,6 +71,12 @@ export function CharacterPortrait({ character, conversationId, onPortraitComplet
 
   const hasPortrait = latest?.status === 'complete' && !!latest.filePath;
   const inFlight = !isTerminal && !!latest;
+  // Live render percentage from the character row (0-100 from the ComfyUI
+  // sweep, null while the prompt is still in ComfyUI's own queue).
+  const portraitPct =
+    character.portraitProgress != null
+      ? Math.min(100, Math.max(0, Math.round(character.portraitProgress)))
+      : null;
 
   // Notify the parent exactly once per completed portrait.
   const notifiedRef = useRef<string | null>(null);
@@ -111,7 +117,15 @@ export function CharacterPortrait({ character, conversationId, onPortraitComplet
         ) : inFlight ? (
           <div className="flex aspect-square w-full max-w-64 flex-col items-center justify-center gap-2 rounded-xl border border-border bg-muted/30">
             <Loader2 size={22} className="animate-spin text-muted-foreground" />
-            <p className="text-xs text-muted-foreground">Rendering portrait…</p>
+            <p className="text-xs text-muted-foreground">
+              Rendering portrait…{portraitPct != null ? ` ${portraitPct}%` : ''}
+            </p>
+            <div className="bg-primary/15 h-1 w-24 overflow-hidden rounded-full">
+              <div
+                className="bg-primary h-full rounded-full transition-all duration-700"
+                style={{ width: `${portraitPct ?? 4}%` }}
+              />
+            </div>
           </div>
         ) : latest?.status === 'failed' ? (
           <div className="flex aspect-square w-full max-w-64 flex-col items-center justify-center gap-2 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-center">

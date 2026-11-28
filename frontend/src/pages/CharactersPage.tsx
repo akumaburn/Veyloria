@@ -66,6 +66,7 @@ const CharactersPage: React.FC = () => {
     characters,
     isLoading,
     fetchCharacters,
+    refreshCharacters,
     createCharacter,
     updateCharacter,
     deleteCharacter,
@@ -93,6 +94,26 @@ const CharactersPage: React.FC = () => {
   useEffect(() => {
     fetchCharacters('all', 1, 200);
   }, [fetchCharacters]);
+
+  // Portrait rows flip pending → complete on the backend seconds after a
+  // render starts. While any character has a queued portrait, silently refresh
+  // the list so the editor's avatar box (and the grid) pick up the finished
+  // avatar without a reload — refreshCharacters skips the loading state.
+  const hasQueuedPortrait = characters.some((c) => c.portraitStatus === 'queued');
+  useEffect(() => {
+    if (!hasQueuedPortrait) return;
+    const interval = setInterval(() => {
+      void refreshCharacters('all');
+    }, 2500);
+    return () => clearInterval(interval);
+  }, [hasQueuedPortrait, refreshCharacters]);
+
+  // The editor keeps a snapshot of the character it opened; the list above
+  // refreshes on the interval, so read the live row (status and progress) for
+  // the avatar box from the refreshed list and fall back to the snapshot.
+  const liveEditingCharacter = editingCharacter
+    ? characters.find((c) => c.id === editingCharacter.id) ?? editingCharacter
+    : null;
 
   const { data: alignmentData } = useQuery<AlignmentSummaryData>(
     CHARACTER_ALIGNMENT_SUMMARY_QUERY,
@@ -313,6 +334,8 @@ const CharactersPage: React.FC = () => {
                     }
                   : null
               }
+              portraitStatus={liveEditingCharacter?.portraitStatus ?? null}
+              portraitProgress={liveEditingCharacter?.portraitProgress ?? null}
               onCancel={() => setShowEditor(false)}
             />
           </div>

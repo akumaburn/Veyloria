@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useQuery } from '@apollo/client';
 import { Bot, Loader2, Tag } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
@@ -327,9 +328,20 @@ export function CharacterCardModal() {
     },
   );
 
+  const character = data?.character ?? null;
+
+  // While a portrait render is in flight, keep the character row fresh so the
+  // in-flight box can show the live progress percentage; the interval stops
+  // when the render reaches a terminal status.
+  const portraitQueued = character?.portraitStatus === 'queued';
+  useEffect(() => {
+    if (!portraitQueued) return;
+    const interval = setInterval(() => void refetch(), 2500);
+    return () => clearInterval(interval);
+  }, [portraitQueued, refetch]);
+
   if (!characterId) return null;
 
-  const character = data?.character ?? null;
   const stats = statsData?.characterStats ?? [];
 
   return (

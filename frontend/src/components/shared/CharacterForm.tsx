@@ -11,6 +11,7 @@ import {
   Check,
   Heart,
   Image,
+  Loader2,
   Scale,
   Sparkles,
   Terminal,
@@ -219,6 +220,10 @@ interface CharacterFormProps {
   alignment?: Alignment | null;
   /** Exact saved axis points for an existing character. */
   alignmentPoints?: { lawfulness: number; goodness: number } | null;
+  /** Live portrait render state for a saved character; the avatar box spins while queued. */
+  portraitStatus?: Character['portraitStatus'];
+  /** Live render percentage (0-100) while a portrait is queued. */
+  portraitProgress?: number | null;
   onCancel?: () => void;
 }
 
@@ -232,6 +237,8 @@ export default function CharacterForm({
   characterId,
   alignment,
   alignmentPoints,
+  portraitStatus,
+  portraitProgress,
   onCancel,
 }: CharacterFormProps) {
   const id = useId();
@@ -243,6 +250,8 @@ export default function CharacterForm({
   const [livePoints, setLivePoints] = useState(alignmentPoints ?? null);
   const savedLawfulness = alignmentPoints?.lawfulness ?? null;
   const savedGoodness = alignmentPoints?.goodness ?? null;
+  const portraitPct =
+    portraitProgress != null ? Math.min(100, Math.max(0, Math.round(portraitProgress))) : null;
   useEffect(() => {
     setLiveAlignment(alignment ?? null);
     setLivePoints(
@@ -472,6 +481,17 @@ export default function CharacterForm({
                           <X size={14} />
                         </button>
                       </>
+                    ) : portraitStatus === 'queued' ? (
+                      <div
+                        role="status"
+                        aria-label="Portrait queued for rendering"
+                        className="from-primary/50 to-secondary flex h-20 w-20 flex-col items-center justify-center gap-1 rounded-xl bg-gradient-to-br"
+                      >
+                        <Loader2 size={24} className="animate-spin text-white" aria-hidden />
+                        {portraitPct != null && (
+                          <span className="text-2xs font-semibold text-white/80">{portraitPct}%</span>
+                        )}
+                      </div>
                     ) : (
                       <div className="border-input bg-muted text-muted-foreground flex h-20 w-20 items-center justify-center rounded-xl border border-dashed">
                         <Image size={28} aria-hidden="true" />
@@ -924,6 +944,14 @@ export default function CharacterForm({
                 alt=""
                 className="border-border h-14 w-14 rounded-xl border object-cover"
               />
+            ) : portraitStatus === 'queued' ? (
+              <div
+                role="status"
+                aria-label="Portrait queued for rendering"
+                className="from-primary/50 to-secondary flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br"
+              >
+                <Loader2 size={20} className="animate-spin text-white" aria-hidden />
+              </div>
             ) : (
               <div className="from-secondary to-secondary-hover flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br">
                 <Bot size={24} className="text-secondary-foreground" aria-hidden />
