@@ -8,10 +8,12 @@ import io.smallrye.mutiny.Uni;
 import io.vertx.core.json.JsonObject;
 import io.vertx.mutiny.core.Vertx;
 import io.vertx.mutiny.sqlclient.Pool;
+import io.vertx.core.http.WebSocket;
 import io.vertx.mutiny.sqlclient.Tuple;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -78,6 +80,17 @@ public class ComfyUIQueueManager {
     // Consecutive sweep errors tolerated before a job is failed.
     private static final int MAX_CONSECUTIVE_POLL_ERRORS = 5;
     private static final long SWEEP_INTERVAL_MS = 2000;
+    // Reconnect delay for the ComfyUI progress socket. The peer restarts
+    // ComfyUI occasionally; a flat 5s delay is cheap and self-heals.
+    private static final long WS_RECONNECT_DELAY_MS = 5000;
+    // Last real step fraction seen on the ComfyUI /ws progress stream, keyed
+    // by ComfyUI prompt_id. The HTTP /prompt/{id}/progress endpoint is not
+    // implemented on this peer's ComfyUI build (404 while running), so the
+    // WebSocket is the only source of true per-step progress. The sweep uses
+    // this as a floor when its own step probe comes back empty.
+    private final Map<String, Double> lastWsProgress = new ConcurrentHashMap<>();
+    private volatile WebSocket progressSocket;
+    private volatile boolean wsStopped;
 
     @Inject
     public ComfyUIQueueManager(Vertx vertx, AppConfig config, ComfyUIClient client,
@@ -98,6 +111,19 @@ public class ComfyUIQueueManager {
         this.sheetRefService = null;
     }
 
+    /**
+     * Force this bean to instantiate at application startup. The peer's
+     * ComfyUI fork only streams {@code progress} frames to WebSocket clients
+     * that were connected before the render started: a socket opened after the
+     * prompt is submitted (this bean used to be lazy, so init ran after the
+     * first submit) receives the initial status frame and then nothing.
+     * Observing StartupEvent makes CDI create the bean at boot, so the socket
+     * is open before any render can start.
+     */
+    void onStartup(@Observes io.quarkus.runtime.StartupEvent event) {
+        log.info("ComfyUIQueueManager: startup event observed (progress socket opened eagerly)");
+    }
+
     @PostConstruct
     void init() {
         sweepScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
@@ -106,8 +132,107 @@ public class ComfyUIQueueManager {
             return t;
         });
         sweepScheduler.scheduleAtFixedRate(this::sweepActiveJobs, SWEEP_INTERVAL_MS, SWEEP_INTERVAL_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        if (config.isComfyuiEnabled()) {
+            startProgressSocket();
+        }
         log.info("ComfyUIQueueManager initialized (maxQueueSize={}, sweepIntervalMs={})",
             config.getComfyuiMaxQueueSize(), SWEEP_INTERVAL_MS);
+    }
+
+    /**
+     * Keep an open WebSocket to ComfyUI's /ws endpoint and turn its
+     * {@code progress} events into {@code $.progress} writes. ComfyUI pushes
+     * {@code {type:"progress", data:{value, max, prompt_id}}} per sampling
+     * step; this is the only per-step source on the peer's build (the HTTP
+     * /prompt/{id}/progress endpoint 404s while a render runs). Frames arrive
+     * on an event-loop thread, so the blocking DB write is offloaded to the
+     * sweep thread. Connect failures and drops are retried after a flat
+     * delay; a dead socket only costs us the percentage, never the render.
+     */
+    private void startProgressSocket() {
+        if (wsStopped) return;
+        if (progressSocket != null) return; // already connected
+        int port = config.getComfyuiPort();
+        String host = config.getComfyuiHost();
+        // Core (non-mutiny) Vert.x WebSocket: plain handler callbacks, no
+        // stream plumbing. Delivery parity with the mutiny wrapper was
+        // verified frame-for-frame against this server (standalone core
+        // client and in-app client both receive every frame the server
+        // emits); when progress frames are missing it is the server not
+        // broadcasting, not this socket.
+        vertx.getDelegate().createWebSocketClient().connect(port, host, "/ws")
+            .onSuccess(ws -> {
+                this.progressSocket = ws;
+                log.info("ComfyUI progress socket connected (ws://{}:{}/ws)", host, port);
+                ws.textMessageHandler(this::handleSocketFrame);
+                ws.closeHandler(v -> {
+                    this.progressSocket = null;
+                    log.info("ComfyUI progress socket closed; reconnecting in {}ms", WS_RECONNECT_DELAY_MS);
+                    scheduleSocketReconnect();
+                });
+                ws.exceptionHandler(err ->
+                    log.warn("ComfyUI progress socket error: {}", err.getMessage()));
+            })
+            .onFailure(err -> {
+                log.warn("ComfyUI progress socket connect failed: {}; retrying in {}ms",
+                    err.getMessage(), WS_RECONNECT_DELAY_MS);
+                scheduleSocketReconnect();
+            });
+    }
+
+    private void scheduleSocketReconnect() {
+        if (wsStopped) return;
+        vertx.setTimer(WS_RECONNECT_DELAY_MS, id -> startProgressSocket());
+    }
+
+    private final java.util.concurrent.atomic.AtomicLong wsFrameCount = new java.util.concurrent.atomic.AtomicLong();
+    // Prompt ids we already warned about as "not an app job", so external
+    // renders do not produce one log line per sampling step.
+    private final java.util.Set<String> warnedUnknownPrompts =
+        java.util.Collections.newSetFromMap(new java.util.LinkedHashMap<>());
+
+    private void handleSocketFrame(String text) {
+        try {
+            long n = wsFrameCount.incrementAndGet();
+            if (n == 1) {
+                log.info("ComfyUI WS first frame received: {}", text.length() > 200 ? text.substring(0, 200) : text);
+            }
+            JsonObject msg = new JsonObject(text);
+            if (!"progress".equals(msg.getString("type"))) return;
+            JsonObject data = msg.getJsonObject("data");
+            if (data == null) return;
+            String promptId = data.getString("prompt_id");
+            int value = data.getInteger("value", 0);
+            int max = data.getInteger("max", 0);
+            if (promptId == null || max <= 0) return;
+            double fraction = Math.min((double) value / max, 1.0);
+            lastWsProgress.put(promptId, fraction);
+            QueueItem item = findActiveByPromptId(promptId);
+            if (item == null) {
+                // External render (peer's own UI, other client). Warn once per
+                // prompt id; a 20-step render would otherwise spam 20 WARNs.
+                if (warnedUnknownPrompts.size() > 32) warnedUnknownPrompts.clear();
+                if (warnedUnknownPrompts.add(promptId)) {
+                    log.info("ComfyUI WS progress for non-app prompt {} (active jobs: {})",
+                        promptId, activeJobs.keySet());
+                }
+                return; // unknown prompt (evicted, other client)
+            }
+            if (n % 5 == 0 || value == max) {
+                log.info("ComfyUI WS progress for job {}: step {}/{}", item.getJobId(), value, max);
+            }
+            sweepScheduler.execute(() -> persistRenderProgress(item, fraction));
+        } catch (Throwable t) {
+            // Non-JSON frames (heartbeats, protocol noise) are expected noise.
+            log.warn("Ignoring frame from ComfyUI socket: {}", t.toString());
+        }
+    }
+
+    private QueueItem findActiveByPromptId(String promptId) {
+        for (QueueItem item : activeJobs.values()) {
+            if (promptId.equals(item.getPromptId())) return item;
+        }
+        return null;
     }
 
     @Data
@@ -313,11 +438,52 @@ public class ComfyUIQueueManager {
             item.getJobId(), completed, status.getString("status_str", "<none>"));
 
         if (!completed) {
-            // Estimate progress based on poll count (rough approximation)
-            int c = count;
-            int currentStep = Math.min(c, TOTAL_STEPS);
-            double estimatedProgress = Math.min((double) currentStep / TOTAL_STEPS, 0.95);
-            publishProgress(item.getConversationId(), item.getJobId(), estimatedProgress, currentStep, TOTAL_STEPS, "running");
+            // Real per-step progress from ComfyUI's /prompt/{id}/progress:
+            // the /history endpoint carries no step counter. null means no
+            // data (prompt still in ComfyUI's queue, evicted, transport
+            // error) — fall back to the old poll-count estimate so the
+            // conversation progress channel keeps moving.
+            JsonObject step = null;
+            try {
+                step = client.getStepProgress(item.getPromptId())
+                    .await().atMost(java.time.Duration.ofSeconds(POLL_TIMEOUT_SECONDS));
+            } catch (Throwable t) {
+                // Progress is an enrichment; a failure here must not touch
+                // the job's poll-error accounting.
+            }
+            Double realProgress = null;
+            int realStep = 0;
+            int realTotal = 0;
+            if (step != null) {
+                realTotal = step.getInteger("value_full", 0);
+                realStep = step.getInteger("value", 0);
+                if (realTotal > 0) {
+                    realProgress = (double) realStep / realTotal;
+                    persistRenderProgress(item, realProgress);
+                }
+            }
+            double progressValue;
+            int currentStep;
+            int totalSteps;
+            if (realProgress != null) {
+                progressValue = realProgress;
+                currentStep = realStep;
+                totalSteps = realTotal;
+            } else {
+                currentStep = Math.min(count, TOTAL_STEPS);
+                progressValue = Math.min((double) currentStep / TOTAL_STEPS, 0.95);
+                totalSteps = TOTAL_STEPS;
+                // The HTTP step probe is absent on this peer's build, so the
+                // WebSocket's last true fraction is the best data we have:
+                // use it as a floor so the published percentage tracks the
+                // real step count instead of the poll-count guess.
+                Double ws = lastWsProgress.get(item.getPromptId());
+                if (ws != null && ws > progressValue) {
+                    progressValue = Math.min(ws, 0.95);
+                    currentStep = (int) Math.round(ws * totalSteps);
+                }
+            }
+            publishProgress(item.getConversationId(), item.getJobId(), progressValue, currentStep, totalSteps, "running");
             return;
         }
 
@@ -325,6 +491,7 @@ public class ComfyUIQueueManager {
         item.setProgress(1.0f);
         item.setCompletedAt(LocalDateTime.now(ZoneOffset.UTC));
         pollCounters.remove(item.getJobId());
+        lastWsProgress.remove(item.getPromptId());
         publishProgress(item.getConversationId(), item.getJobId(), 1.0, TOTAL_STEPS, TOTAL_STEPS, "complete");
 
         List<String> images;
@@ -365,7 +532,7 @@ public class ComfyUIQueueManager {
      */
     private void completeJob(QueueItem item) {
         try {
-            String updateQuery = "UPDATE generated_image SET filePath = ?, seed = COALESCE(?, seed), metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'complete') WHERE imageId = ?";
+            String updateQuery = "UPDATE generated_image SET filePath = ?, seed = COALESCE(?, seed), metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'complete', '$.progress', 100) WHERE imageId = ?";
             mysqlPool.preparedQuery(updateQuery)
                 .execute(Tuple.of(item.getResultUrl(), item.getSeed(), item.getJobId()))
                 .await().atMost(java.time.Duration.ofSeconds(DB_TIMEOUT_SECONDS));
@@ -526,6 +693,7 @@ public class ComfyUIQueueManager {
         item.setStatus("error");
         activeJobs.remove(item.getJobId());
         pollCounters.remove(item.getJobId());
+        lastWsProgress.remove(item.getPromptId());
         publishProgress(item.getConversationId(), item.getJobId(), 0.0, 0, TOTAL_STEPS, "failed");
         log.warn("ComfyUI job {} failed: {}", item.getJobId(), reason);
         // The DB row was inserted `pending` by the caller; without this update
@@ -544,6 +712,25 @@ public class ComfyUIQueueManager {
         processQueue();
     }
 
+    /**
+     * Persist the in-flight render progress into the row's metadata
+     * ({@code $.progress}, 0-100) so the character list can show it while
+     * the portrait is queued. Runs on the sweep thread; a failure is logged
+     * and dropped — progress display must never block or fail the render.
+     */
+    private void persistRenderProgress(QueueItem item, double progressFraction) {
+        if (item.getJobId() == null) return;
+        int percent = (int) Math.round(progressFraction * 100);
+        try {
+            mysqlPool.preparedQuery(
+                    "UPDATE generated_image SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.progress', ?) WHERE imageId = ?")
+                .execute(Tuple.of(percent, item.getJobId()))
+                .await().atMost(java.time.Duration.ofSeconds(DB_TIMEOUT_SECONDS));
+        } catch (Throwable t) {
+            log.warn("Failed to persist render progress for image {}: {}", item.getJobId(), t.toString());
+        }
+    }
+
     private void publishProgress(String conversationId, String jobId, double progress, int currentStep, int totalSteps, String status) {
         if (conversationId == null) return;
         JsonObject event = new JsonObject()
@@ -558,6 +745,10 @@ public class ComfyUIQueueManager {
 
     @PreDestroy
     public void stop() {
+        wsStopped = true;
+        if (progressSocket != null) {
+            progressSocket.close();
+        }
         if (sweepScheduler != null) {
             sweepScheduler.shutdownNow();
         }

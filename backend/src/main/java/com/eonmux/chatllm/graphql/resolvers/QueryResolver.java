@@ -837,7 +837,8 @@ public class QueryResolver {
         for (int i = 0; i < ids.size(); i++) in.append(i == 0 ? "?" : ",?");
         String sql = "SELECT characterId, "
             + "JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.status')) AS portraitStatus, "
-            + "JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.failReason')) AS failReason "
+            + "JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.failReason')) AS failReason, "
+            + "JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.progress')) AS portraitProgress "
             + "FROM generated_image "
             + "WHERE JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.autoPortrait')) = 'true' "
             + "AND characterId IN (" + in + ") "
@@ -855,7 +856,7 @@ public class QueryResolver {
                     else if ("complete".equals(raw)) mapped = "complete";
                     else if ("failed".equals(raw)) mapped = "failed";
                     else mapped = "queued"; // defensive: unknown value behaves as in-flight
-                    latest.put(cid, new String[]{mapped, row.getString("failReason")});
+                    latest.put(cid, new String[]{mapped, row.getString("failReason"), row.getString("portraitProgress")});
                 });
                 for (Character c : characters) {
                     String[] s = latest.get(c.getId().toString());
@@ -865,6 +866,9 @@ public class QueryResolver {
                     }
                     c.setPortraitStatus(s[0]);
                     c.setPortraitError("failed".equals(s[0]) ? s[1] : null);
+                    if ("queued".equals(s[0]) || "complete".equals(s[0])) {
+                        c.setPortraitProgress(parsePortraitProgress(s[2]));
+                    }
                 }
                 return characters;
             })
@@ -873,6 +877,17 @@ public class QueryResolver {
                 log.warn("Failed to resolve auto-portrait status; degrading to 'none' for {} characters", characters.size(), t);
                 return Uni.createFrom().item(characters);
             });
+    }
+
+    /** Parse a persisted 0-100 progress value; null when absent or malformed. */
+    private static Float parsePortraitProgress(String raw) {
+        if (raw == null) return null;
+        try {
+            float v = Float.parseFloat(raw);
+            return v >= 0f && v <= 100f ? v : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**

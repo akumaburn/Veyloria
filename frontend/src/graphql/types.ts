@@ -326,6 +326,11 @@ export interface Character {
   portraitStatus?: 'none' | 'queued' | 'complete' | 'failed' | null;
   /** Failure reason when portraitStatus is "failed". */
   portraitError?: string | null;
+  /**
+   * In-flight render progress for a queued portrait, 0-100, persisted by the
+   * ComfyUI sweep. Null when not enrichable; complete rows read 100.
+   */
+  portraitProgress?: number | null;
   greeting?: string;
   systemPrompt: string;
   temperature: number;

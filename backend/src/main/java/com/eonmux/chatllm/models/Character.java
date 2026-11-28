@@ -62,6 +62,10 @@ public class Character {
     private String portraitStatus;
     // Failure reason for a failed portrait; null otherwise.
     private String portraitError;
+    // In-flight render progress for a queued portrait, 0-100, persisted by
+    // the ComfyUI sweep into the row's metadata. Null when not queued
+    // (complete rows are finalized at 100; none/failed rows have no value).
+    private Float portraitProgress;
     private Boolean isDefault;
     @Builder.Default
     private Boolean isPublic = false; // New field with default

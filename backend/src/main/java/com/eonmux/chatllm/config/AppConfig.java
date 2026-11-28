@@ -761,7 +761,7 @@ public class AppConfig {
     Optional<String> comfyuiDefaultCheckpoint;
     public String getComfyuiDefaultCheckpoint() { return comfyuiDefaultCheckpoint != null ? comfyuiDefaultCheckpoint.orElse("") : ""; }
 
-    @ConfigProperty(name = "chatllm.comfyui.default-sampler", defaultValue = "euler_a")
+    @ConfigProperty(name = "chatllm.comfyui.default-sampler", defaultValue = "euler_ancestral")
     String comfyuiDefaultSampler;
 
     @ConfigProperty(name = "chatllm.comfyui.default-lora")

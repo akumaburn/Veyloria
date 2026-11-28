@@ -99,6 +99,25 @@ public class ComfyUIClient {
             });
     }
 
+    /**
+     * Real per-step render progress from ComfyUI's /prompt/{id}/progress
+     * endpoint: {@code value} is the current KSampler step, {@code value_full}
+     * the total. While the prompt is still waiting in ComfyUI's own queue the
+     * value is 0 with status "in_queue". Returns null when no progress data
+     * is available (404 once the prompt finished or was evicted, non-200, or
+     * a malformed body) — callers must treat null as "no data", not an error.
+     */
+    public Uni<JsonObject> getStepProgress(String promptId) {
+        return capTimeout(client.get("/prompt/" + promptId + "/progress").send(), 10)
+            .map(response -> {
+                if (response.statusCode() != 200) return null;
+                JsonObject body = response.bodyAsJsonObject();
+                if (body == null || !body.containsKey("value") || !body.containsKey("value_full")) return null;
+                return body;
+            })
+            .onFailure().recoverWithItem(err -> null);
+    }
+
     public Uni<List<String>> getOutputImages(String promptId) {
         return getProgress(promptId)
             .map(history -> {

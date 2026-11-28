@@ -36,6 +36,36 @@ import CharacterForm, {
 import { actorAlignmentKey, type AlignmentSummaryData } from '@/components/characters/alignment';
 import { CHARACTER_ALIGNMENT_SUMMARY_QUERY } from '@/graphql/operations';
 
+/**
+ * Caption for a queued portrait: label, live render percentage (0-100 from
+ * the ComfyUI sweep, null while the prompt is still in ComfyUI's own queue),
+ * and a thin progress bar. The bar stays at a small stub when no percentage
+ * is available yet so the state still reads as in-flight.
+ */
+const PortraitProgressLabel = ({
+  label,
+  progress,
+}: {
+  label: string;
+  progress?: number | null;
+}) => {
+  const pct = progress != null ? Math.min(100, Math.max(0, Math.round(progress))) : null;
+  return (
+    <div className="mt-1">
+      <p className="text-primary flex items-center gap-1 text-xs">
+        <Loader2 size={12} className="animate-spin" />
+        {label}…{pct != null ? ` ${pct}%` : ''}
+      </p>
+      <div className="bg-primary/15 mt-1 h-1 w-full overflow-hidden rounded-full">
+        <div
+          className="bg-primary h-full rounded-full transition-all duration-700"
+          style={{ width: `${pct ?? 4}%` }}
+        />
+      </div>
+    </div>
+  );
+};
+
 export const CharacterSettings = () => {
   const {
     characters,
@@ -77,7 +107,7 @@ export const CharacterSettings = () => {
     if (!hasQueuedPortrait) return;
     const interval = setInterval(() => {
       refreshCharacters(selectedFilter);
-    }, 5000);
+    }, 2500);
     return () => clearInterval(interval);
   }, [hasQueuedPortrait, selectedFilter, refreshCharacters]);
 
@@ -393,16 +423,10 @@ export const CharacterSettings = () => {
                       )}
                     </div>
                     {character.avatar && character.portraitStatus === 'queued' && (
-                      <p className="text-primary mt-1 flex items-center gap-1 text-xs">
-                        <Loader2 size={12} className="animate-spin" />
-                        Regenerating portrait…
-                      </p>
+                      <PortraitProgressLabel label="Regenerating portrait" progress={character.portraitProgress} />
                     )}
                     {!character.avatar && character.portraitStatus === 'queued' && (
-                      <p className="text-primary mt-1 flex items-center gap-1 text-xs">
-                        <Loader2 size={12} className="animate-spin" />
-                        Generating portrait…
-                      </p>
+                      <PortraitProgressLabel label="Generating portrait" progress={character.portraitProgress} />
                     )}
                     {!character.avatar && character.portraitStatus === 'failed' && (
                       <p
