@@ -457,9 +457,11 @@ public class ImageResolver {
         String characterId = (String) input.get("characterId");
         String prompt = (String) input.get("prompt");
         String negativePrompt = (String) input.get("negativePrompt");
-        Integer width = (Integer) input.get("width");
-        Integer height = (Integer) input.get("height");
-        Integer steps = (Integer) input.get("steps");
+        // GraphQL Int variables deserialize to BigDecimal, so widen through
+        // Number before narrowing — a direct (Integer) cast throws ClassCastException.
+        Integer width = input.get("width") != null ? ((Number) input.get("width")).intValue() : null;
+        Integer height = input.get("height") != null ? ((Number) input.get("height")).intValue() : null;
+        Integer steps = input.get("steps") != null ? ((Number) input.get("steps")).intValue() : null;
         Double cfg = input.get("cfg") != null ? ((Number) input.get("cfg")).doubleValue() : null;
         String triggerType = (String) input.get("triggerType");
         String workflowId = (String) input.get("workflowId");
