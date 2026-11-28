@@ -533,9 +533,18 @@ public class ImageResolver {
 
         uploadsUni
             .chain(names -> {
-                // The character has no usable reference files: the
-                // reference-conditioned graph cannot run, so fall back to the
-                // standard template/legacy path below.
+                // The character has no usable reference files. The legacy
+                // fallback must NOT run here: with an H3 template it serializes
+                // the unfilled raw graph (generic prompt, default seed,
+                // template ref slots) and the peer renders a generic sheet —
+                // the poisoned-render incident. Fail with an actionable
+                // message instead of submitting a graph we cannot fill.
+                if (ref2VA && needsRefs && names.isEmpty()) {
+                    return io.smallrye.mutiny.Uni.<Void>createFrom().failure(
+                        new IllegalStateException("The reference-conditioned portrait workflow needs at least "
+                            + "one reference image, but character " + characterId
+                            + " has none loadable. Upload reference images for the character before generating."));
+                }
                 boolean useRef2VA = ref2VA && (!needsRefs || !names.isEmpty());
                 JsonObject workflow;
                 if (useRef2VA) {
@@ -555,7 +564,9 @@ public class ImageResolver {
                         .put("height", job.height)
                         .put("steps", effectiveSteps)
                         .put("cfg", effectiveCfg)
-                        .put("checkpoint", config.getComfyuiDefaultCheckpoint());
+                        .put("checkpoint", config.getComfyuiDefaultCheckpoint())
+                        .put("sampler_name", config.getComfyuiDefaultSampler())
+                        .put("seed", seed);
                     String lora = config.getComfyuiDefaultLora();
                     if (!lora.isEmpty()) overrides.put("lora", lora);
                     workflow = workflowBuilder.buildFromTemplate(job.template, overrides);

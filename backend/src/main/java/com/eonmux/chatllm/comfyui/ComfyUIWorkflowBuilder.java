@@ -117,6 +117,16 @@ public class ComfyUIWorkflowBuilder {
      */
     public JsonObject buildFromTemplate(JsonObject templateWorkflow, JsonObject overrides) {
         if (templateWorkflow == null) return new JsonObject();
+        // An H3 reference-to-video graph carries no KSampler/CheckpointLoader
+        // nodes, so every override below would no-op and the raw template —
+        // generic prompt, default seed, template ref slots — would be
+        // serialized as-is (the poisoned-render incident). Refuse loudly
+        // instead; H3 graphs must go through buildRef2VAWorkflow.
+        if (findNodeIdByClass(templateWorkflow, "MiniMaxH3ReferenceToVideo") != null) {
+            throw new IllegalStateException(
+                "H3 reference-to-video templates must be built via buildRef2VAWorkflow "
+                    + "with reference images; refusing to serialize an unfilled graph");
+        }
         // Deep copy: JsonObject.copy() shares nested values, which would let
         // graph mutation corrupt the stored template.
         JsonObject workflow = new JsonObject(templateWorkflow.encode());
@@ -194,24 +204,25 @@ public class ComfyUIWorkflowBuilder {
                 inputs.put("prompt", prompt);
                 inputs.put("width", width);
                 inputs.put("height", height);
+                // Cache-bust: `length` is a true member of the H3 node's
+                // cache key, so a distinct value per render invalidates the
+                // H3 conditioning output and the sampler->decode tail
+                // recomputes. (noise_seed sits downstream of H3 and never
+                // invalidated it; topology changes are ignored by the cache.)
+                // The peer prescribes the progression length = 5 + 17k
+                // (bus seq 26); we decode only frame 0, so the extra frames
+                // are invisible. We use the two smallest values {5, 22}:
+                // H3 denoises the whole clip, so render cost scales with
+                // frame count (length 100 measured at ~20x the 5-frame
+                // baseline) and larger k values are pure waste.
+                if (seed > 0) {
+                    inputs.put("length", 5 + 17 * (int) (java.lang.Math.floorMod(seed, 2L)));
+                }
             }
             if ("RandomNoise".equals(classType) && seed > 0) {
                 inputs.put("noise_seed", seed);
             }
         }
-
-        // Cache-bust attempt: the peer's ComfyUI prompt cache does not
-        // invalidate on input changes (changed text and seed were both served
-        // from cache), so this varies graph topology per build with a
-        // disconnected Note node. Verified 2026-11-27 that the peer cache
-        // IGNORES topology changes too (roster-004: Tessa and Silas were
-        // still served the first render in ~2s), so this is inert until the
-        // peer fixes invalidation. Kept for now; remove with the fix.
-        workflow.put("90", new JsonObject()
-            .put("class_type", "Note")
-            .put("inputs", new JsonObject()
-                .put("title", "subject:" + (prompt != null ? prompt.substring(0, Math.min(prompt.length(), 120)) : "")
-                    + " seed:" + seed)));
 
         if (refImageNames != null) applyRefImages(workflow, refImageNames);
         return workflow;

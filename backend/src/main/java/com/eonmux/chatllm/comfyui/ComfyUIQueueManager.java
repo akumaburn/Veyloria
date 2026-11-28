@@ -13,6 +13,8 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -136,6 +138,7 @@ public class ComfyUIQueueManager {
 
         item.setStatus("queued");
         activeJobs.put(item.getJobId(), item);
+        logQueuePayload(item);
 
         client.queuePrompt(item.getWorkflow())
             .subscribe().with(
@@ -269,6 +272,47 @@ public class ComfyUIQueueManager {
             log.warn("Seed extraction failed on workflow graph: {}", e.getMessage());
         }
         return 0L;
+    }
+
+    /**
+     * Forensics log of the exact graph about to be POSTed: the H3 prompt head,
+     * noise seed, length, and reference image names. ComfyUI's {@code /history}
+     * entries strip the submitted prompt, so without this line the only ground
+     * truth for "what did we actually send" lives on the peer's machine. It
+     * exists because of the poisoned-render incident, where the raw template
+     * was serialized unfilled and the problem was invisible from our side.
+     */
+    static void logQueuePayload(QueueItem item) {
+        JsonObject graph = item.getWorkflow();
+        if (graph == null) return;
+        String promptHead = null;
+        Long seed = null;
+        Object length = null;
+        List<String> refs = new ArrayList<>();
+        try {
+            for (String nodeId : graph.fieldNames()) {
+                JsonObject node = graph.getJsonObject(nodeId);
+                if (node == null) continue;
+                JsonObject inputs = node.getJsonObject("inputs");
+                if (inputs == null) continue;
+                if ("MiniMaxH3ReferenceToVideo".equals(node.getString("class_type", ""))) {
+                    promptHead = inputs.getString("prompt", "");
+                    length = inputs.getValue("length");
+                }
+                if (inputs.containsKey("noise_seed")) seed = inputs.getLong("noise_seed");
+                if ("LoadImage".equals(node.getString("class_type", ""))) {
+                    refs.add(inputs.getString("image", ""));
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Queue payload logging failed for job {}: {}", item.getJobId(), e.getMessage());
+            return;
+        }
+        log.info("ComfyUI queue payload for job {}: h3_prompt_head='{}' seed={} length={} refs=[{}]",
+            item.getJobId(),
+            promptHead == null ? "<no H3 node>"
+                : (promptHead.length() > 90 ? promptHead.substring(0, 90) + "..." : promptHead),
+            seed, length, String.join(", ", refs));
     }
 
     /**
