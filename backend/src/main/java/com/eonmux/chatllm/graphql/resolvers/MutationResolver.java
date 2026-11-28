@@ -72,6 +72,8 @@ public class MutationResolver {
     com.eonmux.chatllm.utils.ServiceHelper serviceHelper;
     @Inject
     com.eonmux.chatllm.services.GroupChatService groupChatService;
+    @Inject
+    com.eonmux.chatllm.services.ImageGenerationService imageGenerationService;
 
     private static final int DEFAULT_BCRYPT_ROUNDS = 12;
 
@@ -1491,6 +1493,20 @@ public class MutationResolver {
                             .put("name", input.get("name"))
                             .put("description", input.get("description") != null ? input.get("description") : "")
                             .put("systemPrompt", input.get("systemPrompt") != null ? input.get("systemPrompt") : ""));
+                    // The generate modal persists through this mutation: the
+                    // generateCharacter mutation itself only returns an in-memory
+                    // draft, so AI-generated characters reach the database here.
+                    // Queue their first portrait behind the save; nonblocking,
+                    // and queueInitialPortrait skips when an avatar is set or a
+                    // portrait is already in flight.
+                    String avatar = input.get("avatar") != null ? (String) input.get("avatar") : null;
+                    if ("generated".equals(category) && (avatar == null || avatar.isBlank())) {
+                        imageGenerationService.queueInitialPortrait(characterId.toString())
+                            .subscribe().with(
+                                ignored -> {},
+                                err -> log.warn("Auto portrait for new character {} failed: {}",
+                                    characterId, err.getMessage()));
+                    }
                     future.complete(character);
                 };
                 if (lawfulness == null && goodness == null) {
