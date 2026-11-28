@@ -265,6 +265,7 @@ public class ConversationResolver {
                     character.setBuild(row.getString("build"));
                     character.setHair(row.getString("hair"));
                     character.setEyes(row.getString("eyes"));
+                    character.setNationality(row.getString("nationality"));
                     character.setStrength(row.getInteger("strength"));
                     character.setDexterity(row.getInteger("dexterity"));
                     character.setConstitution(row.getInteger("constitution"));

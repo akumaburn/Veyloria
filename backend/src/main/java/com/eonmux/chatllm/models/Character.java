@@ -36,6 +36,9 @@ public class Character {
     private String build;
     private String hair;
     private String eyes;
+    // Nationality/ethnicity used to anchor the character's facial structure in
+    // generated portraits (prefaced into the image prompt).
+    private String nationality;
 
     // Base attributes on a 3-18 scale, 10 is average. They describe the body
     // and mind the character starts with; the conversation sheet tracks what

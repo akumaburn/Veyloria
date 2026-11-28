@@ -217,6 +217,7 @@ function CharacterCardBody({
     { label: 'Build', value: character.build },
     { label: 'Hair', value: character.hair },
     { label: 'Eyes', value: character.eyes },
+    { label: 'Nationality', value: character.nationality },
   ].filter((fact) => fact.value !== null && fact.value !== undefined && String(fact.value).trim() !== '');
 
   return (

@@ -24,6 +24,7 @@ public class CreateCharacterInput {
     private String build;
     private String hair;
     private String eyes;
+    private String nationality;
     private Integer strength;
     private Integer dexterity;
     private Integer constitution;

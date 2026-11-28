@@ -131,6 +131,7 @@ public class CharacterRosterResolver {
                     .addString(character.getGender()).addString(character.getPronouns())
                     .addValue(character.getAgeYears()).addString(character.getHeight())
                     .addString(character.getBuild()).addString(character.getHair()).addString(character.getEyes())
+                    .addString(character.getNationality())
                     .addValue(character.getStrength()).addValue(character.getDexterity())
                     .addValue(character.getConstitution()).addValue(character.getIntelligence())
                     .addValue(character.getWisdom()).addValue(character.getCharisma())
@@ -161,11 +162,11 @@ public class CharacterRosterResolver {
 
         String sql = """
             INSERT INTO `character` (characterUUID, name, description, systemPrompt, appearance,
-              personality, gender, pronouns, ageYears, height, build, hair, eyes,
+              personality, gender, pronouns, ageYears, height, build, hair, eyes, nationality,
               strength, dexterity, constitution, intelligence, wisdom, charisma,
               likes, dislikes, backstory, goals, greeting, examples, avatar, isDefault, isPublic,
               temperature, maxTokens, topP, topK, repeatPenalty, category, tags, ownerId, createdAt, updatedAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
         // New IDs only. A failed insert rolls back every member of the roster.
         return mysqlPool.withTransaction(connection -> connection.preparedQuery(sql).executeBatch(rows)
@@ -300,6 +301,7 @@ public class CharacterRosterResolver {
                 .ageYears(optionalInteger(data, "ageYears", 0, 1_000_000))
                 .height(text(data, "height")).build(text(data, "build"))
                 .hair(text(data, "hair")).eyes(text(data, "eyes"))
+                .nationality(text(data, "nationality"))
                 .strength(attribute(data, "strength")).dexterity(attribute(data, "dexterity"))
                 .constitution(attribute(data, "constitution")).intelligence(attribute(data, "intelligence"))
                 .wisdom(attribute(data, "wisdom")).charisma(attribute(data, "charisma"))

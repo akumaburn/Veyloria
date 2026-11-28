@@ -1713,6 +1713,7 @@ public class LLMBridge {
                     character.setBuild(row.getString("build"));
                     character.setHair(row.getString("hair"));
                     character.setEyes(row.getString("eyes"));
+                    character.setNationality(row.getString("nationality"));
                     character.setStrength(row.getInteger("strength"));
                     character.setDexterity(row.getInteger("dexterity"));
                     character.setConstitution(row.getInteger("constitution"));
@@ -3825,6 +3826,7 @@ public class LLMBridge {
         c.setBuild(row.getString("build"));
         c.setHair(row.getString("hair"));
         c.setEyes(row.getString("eyes"));
+        c.setNationality(row.getString("nationality"));
         c.setStrength(row.getInteger("strength"));
         c.setDexterity(row.getInteger("dexterity"));
         c.setConstitution(row.getInteger("constitution"));

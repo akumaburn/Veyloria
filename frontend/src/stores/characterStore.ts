@@ -345,6 +345,7 @@ export const useCharacterStore = create<CharacterState>()(
               build: draft.character.build,
               hair: draft.character.hair,
               eyes: draft.character.eyes,
+              nationality: draft.character.nationality,
               strength: draft.character.strength,
               dexterity: draft.character.dexterity,
               constitution: draft.character.constitution,

@@ -107,6 +107,7 @@ public class ApplicationLifecycle {
                 {"build", "ALTER TABLE `character` ADD COLUMN build VARCHAR(80) NULL"},
                 {"hair", "ALTER TABLE `character` ADD COLUMN hair VARCHAR(120) NULL"},
                 {"eyes", "ALTER TABLE `character` ADD COLUMN eyes VARCHAR(80) NULL"},
+                {"nationality", "ALTER TABLE `character` ADD COLUMN nationality VARCHAR(80) NULL"},
                 {"strength", "ALTER TABLE `character` ADD COLUMN strength INT NULL"},
                 {"dexterity", "ALTER TABLE `character` ADD COLUMN dexterity INT NULL"},
                 {"constitution", "ALTER TABLE `character` ADD COLUMN constitution INT NULL"},

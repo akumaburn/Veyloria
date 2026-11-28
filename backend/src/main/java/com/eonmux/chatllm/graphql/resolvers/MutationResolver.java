@@ -1386,14 +1386,14 @@ public class MutationResolver {
 
         String insertQuery = """
             INSERT INTO `character` (characterUUID, name, description, systemPrompt, appearance,
-                                      personality, gender, pronouns, ageYears, height, build, hair, eyes,
+                                      personality, gender, pronouns, ageYears, height, build, hair, eyes, nationality,
                                       strength, dexterity, constitution, intelligence, wisdom, charisma,
                                       likes, dislikes, backstory, goals,
                                       greeting, examples, avatar, isDefault, isPublic,
                                       temperature, maxTokens, topP, topK, repeatPenalty,
                                       category, tags, ownerId, createdAt, updatedAt,
                                       initialAffinityToUser, initialAffinityFromUser)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
         // Use greeting if provided, otherwise fall back to initialPrompt
@@ -1414,6 +1414,7 @@ public class MutationResolver {
                 .addValue(input.get("build"))
                 .addValue(input.get("hair"))
                 .addValue(input.get("eyes"))
+                .addValue(input.get("nationality"))
                 .addValue(strength)
                 .addValue(dexterity)
                 .addValue(constitution)
@@ -2133,6 +2134,10 @@ public class MutationResolver {
             setClauses.add("eyes = ?");
             params.add(input.get("eyes"));
         }
+        if (input.containsKey("nationality")) {
+            setClauses.add("nationality = ?");
+            params.add(input.get("nationality"));
+        }
         for (String attribute : List.of("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")) {
             if (input.containsKey(attribute)) {
                 setClauses.add(attribute + " = ?");
@@ -2703,6 +2708,8 @@ public class MutationResolver {
         character.setBuild(row.getString("build"));
         character.setHair(row.getString("hair"));
         character.setEyes(row.getString("eyes"));
+        character.setNationality(row.getString("nationality"));
+        character.setNationality(row.getString("nationality"));
         character.setStrength(row.getInteger("strength"));
         character.setDexterity(row.getInteger("dexterity"));
         character.setConstitution(row.getInteger("constitution"));

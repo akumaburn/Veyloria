@@ -105,9 +105,9 @@ class CharacterRosterResolverTest {
         assertEquals(2, inserted.size());
         assertNotEquals(saved.get(0).getId(), saved.get(1).getId());
         for (int i = 0; i < 2; i++) {
-            assertEquals(38, inserted.get(i).size());
-            assertEquals(owner.toString(), inserted.get(i).getString(35));
-            assertFalse(inserted.get(i).getBoolean(26));
+            assertEquals(39, inserted.get(i).size());
+            assertEquals(owner.toString(), inserted.get(i).getString(36));
+            assertFalse(inserted.get(i).getBoolean(27));
             assertEquals(owner, saved.get(i).getOwnerId());
         }
         assertNull(alignmentRows);
@@ -125,6 +125,7 @@ class CharacterRosterResolverTest {
         input.setBuild("Slight");
         input.setHair("Black, bobbed");
         input.setEyes("Hazel");
+        input.setNationality("Japanese");
         input.setStrength(7);
         input.setDexterity(14);
         input.setConstitution(9);
@@ -141,12 +142,13 @@ class CharacterRosterResolverTest {
         assertEquals("Slight", row.getString(10));
         assertEquals("Black, bobbed", row.getString(11));
         assertEquals("Hazel", row.getString(12));
-        assertEquals(7, row.getInteger(13));
-        assertEquals(14, row.getInteger(14));
-        assertEquals(9, row.getInteger(15));
-        assertEquals(16, row.getInteger(16));
-        assertEquals(12, row.getInteger(17));
-        assertEquals(11, row.getInteger(18));
+        assertEquals("Japanese", row.getString(13));
+        assertEquals(7, row.getInteger(14));
+        assertEquals(14, row.getInteger(15));
+        assertEquals(9, row.getInteger(16));
+        assertEquals(16, row.getInteger(17));
+        assertEquals(12, row.getInteger(18));
+        assertEquals(11, row.getInteger(19));
         assertEquals(7, saved.get(0).getStrength());
         assertEquals(16, saved.get(0).getIntelligence());
     }

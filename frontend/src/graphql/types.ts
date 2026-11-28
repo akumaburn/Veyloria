@@ -363,6 +363,7 @@ export interface Character {
   build?: string;
   hair?: string;
   eyes?: string;
+  nationality?: string;
   /** Base attributes on a 1-20 scale, 10 is average. */
   strength?: number;
   dexterity?: number;
@@ -433,6 +434,7 @@ export interface CreateCharacterInput {
   goals?: string;
   examples?: string;
   category?: string;
+  nationality?: string;
 }
 
 export interface UpdateCharacterInput extends Partial<CreateCharacterInput> {

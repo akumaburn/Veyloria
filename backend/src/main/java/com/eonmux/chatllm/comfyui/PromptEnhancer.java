@@ -122,16 +122,27 @@ public class PromptEnhancer {
     }
 
     /**
-     * Compose the per-character identity fragment: name, structured
-     * appearance fields, and the (truncated) description. Every non-empty
-     * field makes the prompt distinct per character, which is what busts
-     * ComfyUI's execution cache between roster members.
+     * Compose the per-character identity fragment: front-loaded nationality
+     * lead, name, structured appearance fields, and the (truncated)
+     * description. Every non-empty field makes the prompt distinct per
+     * character, which is what busts ComfyUI's execution cache between roster
+     * members.
      */
     static String identityFragment(CharacterProfile p) {
         List<String> parts = new ArrayList<>();
+        // The nationality lead goes first. SDXL cross-attention weights the
+        // opening tokens most heavily, and on Phoenix10 (an SDXL
+        // Illustrious-Real photoreal checkpoint) the identity descriptor must
+        // be the first phrase for facial structure to match the character's
+        // background.
+        String lead = nationalityLead(p);
+        if (!lead.isEmpty()) parts.add(lead);
         if (p.name != null && !p.name.isBlank()) parts.add(p.name.trim());
-        if (p.gender != null && !p.gender.isBlank()) parts.add(p.gender.trim());
-        if (p.ageYears != null) parts.add(p.ageYears + " years old");
+        // Gender and age are already folded into the lead when a nationality is
+        // present; only emit them as standalone tags in the nationality-less
+        // fallback.
+        if (p.gender != null && !p.gender.isBlank() && lead.isEmpty()) parts.add(p.gender.trim());
+        if (p.ageYears != null && lead.isEmpty()) parts.add(p.ageYears + " years old");
         if (p.hair != null && !p.hair.isBlank()) parts.add(p.hair.trim());
         if (p.eyes != null && !p.eyes.isBlank()) parts.add(p.eyes.trim());
         if (p.build != null && !p.build.isBlank()) parts.add(p.build.trim());
@@ -142,11 +153,34 @@ public class PromptEnhancer {
     }
 
     /**
+     * The leading identity phrase for a character with a nationality, per the
+     * Phoenix10 prompting guidelines: natural-language sentence form with the
+     * nationality as the first modifier after age ("a 34-year-old Japanese
+     * woman"). Gender and age fold into the lead when present; the bare
+     * nationality stands alone when neither is on file. No (word:1.3)
+     * emphasis — SDXL parses that syntax unreliably.
+     */
+    static String nationalityLead(CharacterProfile p) {
+        if (p.nationality == null || p.nationality.isBlank()) return "";
+        String nationality = p.nationality.trim();
+        String gender = (p.gender != null && !p.gender.isBlank())
+            ? p.gender.trim().toLowerCase(java.util.Locale.ROOT) : null;
+        if (p.ageYears != null && gender != null) {
+            return "a " + p.ageYears + "-year-old " + nationality + " " + gender;
+        }
+        if (p.ageYears != null) {
+            return "a " + p.ageYears + "-year-old " + nationality + " person";
+        }
+        if (gender != null) return nationality + " " + gender;
+        return nationality;
+    }
+
+    /**
      * Load the character's identity fields used to make prompts distinct per
      * character. Null when the character row is absent.
      */
     private Uni<CharacterProfile> getCharacterProfile(String characterId) {
-        String query = "SELECT name, description, hair, eyes, gender, ageYears, build "
+        String query = "SELECT name, description, hair, eyes, gender, ageYears, build, nationality "
             + "FROM `character` WHERE characterUUID = ?";
         return mysqlPool.preparedQuery(query)
             .execute(Tuple.of(characterId))
@@ -161,6 +195,7 @@ public class PromptEnhancer {
                 p.gender = row.getString("gender");
                 p.build = row.getString("build");
                 p.ageYears = row.getInteger("ageYears");
+                p.nationality = row.getString("nationality");
                 return p;
             })
             .onFailure().recoverWithItem((CharacterProfile) null);
@@ -243,5 +278,6 @@ public class PromptEnhancer {
         public String gender;
         public String build;
         public Integer ageYears;
+        public String nationality;
     }
 }

@@ -51,6 +51,7 @@ export interface CharacterFormData {
   build?: string;
   hair?: string;
   eyes?: string;
+  nationality?: string;
   /** Base attributes on a 1-20 scale, 10 is average. */
   strength?: number;
   dexterity?: number;
@@ -92,6 +93,7 @@ export const defaultFormData: CharacterFormData = {
   build: '',
   hair: '',
   eyes: '',
+  nationality: '',
   strength: undefined,
   dexterity: undefined,
   constitution: undefined,
@@ -136,6 +138,7 @@ export function formDataFromCharacter(
     build: character.build || '',
     hair: character.hair || '',
     eyes: character.eyes || '',
+    nationality: character.nationality || '',
     strength: character.strength ?? undefined,
     dexterity: character.dexterity ?? undefined,
     constitution: character.constitution ?? undefined,
@@ -180,6 +183,7 @@ type TabId = (typeof TABS)[number]['id'];
 
 const PROFILE_FIELDS = [
   { key: 'gender', label: 'Gender', placeholder: 'Woman, Man, Non-binary…' },
+  { key: 'nationality', label: 'Nationality', placeholder: 'e.g., Japanese, Nigerian, Brazilian…' },
   { key: 'pronouns', label: 'Pronouns', placeholder: 'she/her, he/him, they/them…' },
   { key: 'height', label: 'Height', placeholder: '5 ft 8 in / 173 cm' },
   { key: 'build', label: 'Build', placeholder: 'Lean and wiry, broad, slight…' },

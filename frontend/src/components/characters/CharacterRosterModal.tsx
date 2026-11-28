@@ -369,6 +369,7 @@ export function CharacterRosterModal({
                           ['Build', character.build],
                           ['Hair', character.hair],
                           ['Eyes', character.eyes],
+                          ['Nationality', character.nationality],
                         ]
                           .filter(([, value]) => value !== null && value !== undefined && value !== '')
                           .map(([label, value]) => (

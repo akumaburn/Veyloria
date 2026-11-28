@@ -464,6 +464,7 @@ export const CHARACTER_FRAGMENT = gql`
     build
     hair
     eyes
+    nationality
     strength
     dexterity
     constitution
