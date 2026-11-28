@@ -7,6 +7,7 @@ import {
 } from '@apollo/client';
 import { setContext } from '@apollo/client/link/context';
 import { onError } from '@apollo/client/link/error';
+import type { FetchResult } from '@apollo/client';
 import { toast } from 'react-hot-toast';
 import { apiUrl as GRAPHQL_ENDPOINT } from './env';
 import { mergeTerrainData } from './apolloCachePolicies';
@@ -199,6 +200,63 @@ const httpLink = createHttpLink({
   },
 });
 
+// Transient server-side parse faults: under heavy concurrent load the
+// dev server intermittently rejects a request whose body reached the
+// parser corrupted ("Unparseable input document"). The server fails BEFORE
+// executing anything, so the operation had no side effects and the exact
+// same request is safe to resend.
+const TRANSIENT_PARSE_FAULTS = [
+  'unparseable input document',
+  'unparseable request',
+];
+const MAX_PARSE_RETRIES = 3;
+const PARSE_RETRY_DELAY_MS = 800;
+
+const isParseFaultError = (e: { message?: string } | undefined): boolean =>
+  TRANSIENT_PARSE_FAULTS.some((n) => String(e?.message ?? '').toLowerCase().includes(n));
+
+// Bounded retry for transient parse faults. The retried response itself is
+// inspected (not the error link, which the retry stream bypasses) and the
+// retry chains one level deeper while the server keeps rejecting. Each level
+// is one additional resend; attemptsLeft counts them down.
+const retryParseFault = (operation: any, forward: (op: any) => any, attemptsLeft: number): Observable<FetchResult> =>
+  new Observable<FetchResult>((observer) => {
+    let chained: { unsubscribe(): void } | null = null;
+    let settled = false;
+    const finish = (result: FetchResult) => {
+      if (settled) return;
+      settled = true;
+      observer.next(result);
+      observer.complete();
+    };
+    const timer = setTimeout(() => {
+      forward(operation).subscribe({
+        next: (result: { errors?: readonly { message?: string }[] }) => {
+          const errs = Array.isArray(result?.errors) ? result.errors : [];
+          const allParseFaults = errs.length > 0 && errs.every((e) => isParseFaultError(e));
+          if (allParseFaults && attemptsLeft > 1) {
+            // Chain the next bounded retry; the outer stream stays open
+            // until that level settles, so do NOT finish here.
+            chained = retryParseFault(operation, forward, attemptsLeft - 1).subscribe({
+              next: (v) => finish(v),
+              error: (e: unknown) => { if (!settled) { settled = true; observer.error(e); } },
+            });
+          } else {
+            finish(result as FetchResult);
+          }
+        },
+        error: (e: unknown) => { if (!settled) { settled = true; observer.error(e); } },
+        // A GraphQL result stream always emits next before complete; when a
+        // retry was chained, complete must not settle the outer stream.
+        complete: () => { if (!chained) finish({ data: undefined } as FetchResult); },
+      });
+    }, PARSE_RETRY_DELAY_MS + Math.random() * 400);
+    return () => {
+      clearTimeout(timer);
+      chained?.unsubscribe();
+    };
+  });
+
 // Auth Link with cache-control headers
 const authLink = setContext(async (_, { headers }) => {
   const token = getAuthToken();
@@ -275,6 +333,17 @@ const errorLink = onError(({ graphQLErrors, networkError, operation, forward }) 
               observer.error(error);
             });
         });
+      }
+
+      // Transient server parse fault: the server rejected the request body
+      // before executing anything, so resending the identical operation is
+      // safe. Bounded by MAX_PARSE_RETRIES; after exhaustion the original
+      // error surfaces to the caller.
+      if (isParseFaultError(err)) {
+        console.warn(
+          `[Apollo] transient server parse fault, up to ${MAX_PARSE_RETRIES} retries`,
+        );
+        return retryParseFault(operation, forward, MAX_PARSE_RETRIES);
       }
 
       // Show error toast for other errors (but not auth errors we already handled)
