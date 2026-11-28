@@ -881,9 +881,11 @@ CREATE TABLE dice_roll (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Generated images tracking
+-- conversationId is nullable: an auto-queued initial portrait for a freshly
+-- saved character has no conversation to attach to.
 CREATE TABLE generated_image (
     imageId VARCHAR(36) PRIMARY KEY,
-    conversationId VARCHAR(36) NOT NULL,
+    conversationId VARCHAR(36),
     messageId VARCHAR(36),
     characterId VARCHAR(36),
     prompt TEXT NOT NULL,

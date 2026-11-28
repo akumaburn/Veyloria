@@ -41,6 +41,9 @@ class CharacterRosterResolverTest {
         when(resolver.graphQLAuthContext.requireAuth()).thenReturn(auth);
         resolver.vertx = mock(Vertx.class, RETURNS_DEEP_STUBS);
         resolver.mysqlPool = mock(Pool.class);
+        resolver.imageGenerationService = mock(com.eonmux.chatllm.services.ImageGenerationService.class);
+        when(resolver.imageGenerationService.queueInitialPortrait(anyString()))
+                .thenReturn(io.smallrye.mutiny.Uni.createFrom().voidItem());
         SqlConnection connection = mock(SqlConnection.class);
 
         PreparedQuery<RowSet<Row>> characters = mock(PreparedQuery.class);

@@ -49,9 +49,9 @@ class LazyResolverExecutionTest {
         ImageResolver resolver = new ImageResolver();
         resolver.mysqlPool = emptyDatabase(executed);
         CompletableFuture<Object> future = new CompletableFuture<>();
-        var method = ImageResolver.class.getDeclaredMethod("doGeneratedImages", String.class, Integer.class, CompletableFuture.class);
+        var method = ImageResolver.class.getDeclaredMethod("doGeneratedImages", String.class, String.class, Integer.class, CompletableFuture.class);
         method.setAccessible(true);
-        method.invoke(resolver, "conversation", 10, future);
+        method.invoke(resolver, "conversation", null, 10, future);
         assertEquals(java.util.List.of(), future.get(1, TimeUnit.SECONDS));
         assertTrue(executed.get());
     }

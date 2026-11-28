@@ -128,9 +128,13 @@ public class ImageResolver {
                                 rows -> {
                                     if (rows.size() > 0) {
                                         var row = rows.iterator().next();
+                                        // Conversation-less rows (auto-queued initial portraits) have
+                                        // no topic to publish on; the avatar update and sheet-crop
+                                        // derivation below still run for them.
+                                        String rowConversationId = row.getString("conversationId");
                                         JsonObject event = new JsonObject()
                                             .put("imageId", row.getString("imageId"))
-                                            .put("conversationId", row.getString("conversationId"))
+                                            .put("conversationId", rowConversationId)
                                             .put("characterId", row.getString("characterId"))
                                             .put("prompt", row.getString("prompt"))
                                             .put("negativePrompt", row.getString("negativePrompt"))
@@ -141,7 +145,9 @@ public class ImageResolver {
                                             .put("seed", row.getLong("seed"))
                                             .put("sceneContext", row.getString("sceneContext"))
                                             .put("createdAt", row.getLocalDateTime("createdAt") != null ? Time4JHelper.localDateTimeToString(row.getLocalDateTime("createdAt")) : null);
-                                        vertx.eventBus().publish(RoleplayEventAddresses.IMAGE_GENERATED + conversationId, event);
+                                        if (rowConversationId != null) {
+                                            vertx.eventBus().publish(RoleplayEventAddresses.IMAGE_GENERATED + rowConversationId, event);
+                                        }
 
                                         // A finished 1024x1024 character sheet is the input of the
                                         // D2 asset pipeline: derive the eight reference crops and
@@ -523,14 +529,14 @@ public class ImageResolver {
         long seed = java.util.concurrent.ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
 
         boolean ref2VA = job.template != null
-            && containsNodeClass(job.template, "MiniMaxH3ReferenceToVideo");
-        boolean needsRefs = ref2VA && containsNodeClass(job.template, "LoadImage");
+            && com.eonmux.chatllm.services.ImageGenerationService.containsNodeClass(job.template, "MiniMaxH3ReferenceToVideo");
+        boolean needsRefs = ref2VA && com.eonmux.chatllm.services.ImageGenerationService.containsNodeClass(job.template, "LoadImage");
 
         // Upload reference images into ComfyUI's input directory before the
         // graph is built; LoadImage nodes are filled with the returned names.
         io.smallrye.mutiny.Uni<List<String>> uploadsUni =
             (config.isComfyuiEnabled() && needsRefs)
-                ? uploadReferenceImages(job.referenceImages)
+                ? imageGenerationService.uploadReferenceImages(job.referenceImages)
                 : io.smallrye.mutiny.Uni.createFrom().item(new ArrayList<String>());
 
         uploadsUni
@@ -551,7 +557,7 @@ public class ImageResolver {
                 JsonObject workflow;
                 if (useRef2VA) {
                     workflow = workflowBuilder.buildRef2VAWorkflow(
-                        job.template, resolveRef2VAPrompt(job), seed,
+                        job.template, imageGenerationService.resolveRef2VAPrompt(job), seed,
                         job.width, job.height, names);
                     return insertAndSubmit(job, conversationId, characterId,
                         workflow, effectiveNegative, effectiveSteps, effectiveCfg,
@@ -697,70 +703,6 @@ public class ImageResolver {
             .subscribe().with(
                 ignored -> log.info("Marked image {} as failed after submit rejection", imageId),
                 err -> log.error("Failed to mark image {} as failed: {}", imageId, err.getMessage()));
-    }
-
-    /** Upload reference images sequentially; returns the ComfyUI file names in order. */
-    private io.smallrye.mutiny.Uni<List<String>> uploadReferenceImages(
-            List<com.eonmux.chatllm.services.ImageGenerationService.RefImage> refs) {
-        if (refs == null || refs.isEmpty()) {
-            return io.smallrye.mutiny.Uni.createFrom().item(new ArrayList<String>());
-        }
-        return refs.stream()
-            .reduce(
-                io.smallrye.mutiny.Uni.createFrom().item(new ArrayList<String>()),
-                (acc, ref) -> acc.chain(names ->
-                    comfyuiClient.uploadImage(ref.filename, ref.data, "")
-                        .map(name -> {
-                            names.add(name);
-                            return names;
-                        })),
-                (a, b) -> a);
-    }
-
-    /**
-     * Compose the H3 prompt: the mode text (avatar/portrait from the
-     * template's defaultParams; the sheet text already lives in the graph),
-     * world-state slots filled, then the enhanced prompt appended as
-     * additional guidance.
-     */
-    private String resolveRef2VAPrompt(com.eonmux.chatllm.services.ImageGenerationService.ImageJob job) {
-        String base = null;
-        JsonObject modes = job.defaultParams.getJsonObject("modes", new JsonObject());
-        String mode = modeNameFor(job.width, job.height);
-        if (mode != null) base = modes.getString(mode + "Prompt");
-        if (base == null) base = templatePromptText(job.template);
-        String text = com.eonmux.chatllm.comfyui.ComfyUIWorkflowBuilder.fillPromptSlots(base, job.worldState);
-        if (job.prompt != null && !job.prompt.isBlank() && !text.contains(job.prompt.trim())) {
-            text = text + " " + job.prompt.trim();
-        }
-        return text;
-    }
-
-    private static String modeNameFor(int width, int height) {
-        if (width == 1024 && height == 1024) return "sheet";
-        if (width == 768 && height == 768) return "avatar";
-        if (width == 832 && height == 1216) return "portrait";
-        return null;
-    }
-
-    private static String templatePromptText(JsonObject template) {
-        if (template == null) return "";
-        for (String nodeId : template.fieldNames()) {
-            if (template.getValue(nodeId) instanceof JsonObject node
-                    && "CLIPTextEncode".equals(node.getString("class_type", ""))) {
-                return node.getJsonObject("inputs").getString("text", "");
-            }
-        }
-        return "";
-    }
-
-    private static boolean containsNodeClass(JsonObject workflow, String classType) {
-        if (workflow == null) return false;
-        for (String nodeId : workflow.fieldNames()) {
-            if (workflow.getValue(nodeId) instanceof JsonObject node
-                    && classType.equals(node.getString("class_type", ""))) return true;
-        }
-        return false;
     }
 
     /**

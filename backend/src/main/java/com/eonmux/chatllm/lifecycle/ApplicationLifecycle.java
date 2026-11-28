@@ -69,6 +69,7 @@ public class ApplicationLifecycle {
         runMigration("/db/migrations/journey-encounters.sql", "journey encounters");
         runMigration("/db/migrations/image-workflow-templates.sql", "image workflow templates");
         runMigration("/db/migrations/image-workflow-templates-h3.sql", "H3 image workflow templates");
+        runMigration("/db/migrations/generated-image-nullable-conversation.sql", "generated image nullable conversation");
         ensureColumn("character", "initialAffinityToUser",
                 "ALTER TABLE `character` ADD COLUMN initialAffinityToUser INT NOT NULL DEFAULT 0");
         ensureColumn("character", "initialAffinityFromUser",

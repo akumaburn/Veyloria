@@ -17,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 @ApplicationScoped
 @Slf4j
@@ -29,6 +30,12 @@ public class ImageGenerationService {
     PromptEnhancer promptEnhancer;
     @Inject
     com.eonmux.chatllm.config.AppConfig config;
+    @Inject
+    com.eonmux.chatllm.comfyui.ComfyUIQueueManager queueManager;
+    @Inject
+    com.eonmux.chatllm.comfyui.ComfyUIWorkflowBuilder workflowBuilder;
+    @Inject
+    com.eonmux.chatllm.comfyui.ComfyUIClient comfyuiClient;
 
     /** A reference image ready to upload to ComfyUI. */
     public static class RefImage {
@@ -150,42 +157,79 @@ public class ImageGenerationService {
                                            String prompt, String negativePrompt,
                                            Integer width, Integer height,
                                            String triggerType, String workflowId) {
-        Uni<WorkflowTemplate> templateUni = (workflowId != null && !workflowId.isEmpty())
-            ? getWorkflowTemplate(workflowId)
-            : (triggerType != null && !triggerType.isEmpty())
-                ? getBuiltInWorkflowByTrigger(triggerType)
-                 : Uni.createFrom().item((WorkflowTemplate) null);
+        // Reference images are loaded before template selection: a
+        // reference-conditioned built-in (MiniMax H3 Ref2VA) can only serve a
+        // character that actually has loadable references, so a fresh
+        // character with none must fall back to a plain template instead of
+        // hitting the no-refs fail-fast in the submit path.
+        return loadReferenceImages(characterId).chain(referenceImages -> {
+            Uni<WorkflowTemplate> templateUni = (workflowId != null && !workflowId.isEmpty())
+                ? getWorkflowTemplate(workflowId)
+                : (triggerType != null && !triggerType.isEmpty())
+                    ? getBuiltInWorkflowByTrigger(triggerType).chain(template ->
+                        needsReferences(template) && referenceImages.isEmpty()
+                            ? getNonRef2VABuiltInWorkflow(triggerType)
+                            : Uni.createFrom().item(template))
+                      : Uni.createFrom().item((WorkflowTemplate) null);
 
-        Uni<JsonObject> worldUni = (conversationId != null && !conversationId.isEmpty())
-            ? getWorldState(conversationId)
-            : Uni.createFrom().item((JsonObject) null);
+            Uni<JsonObject> worldUni = (conversationId != null && !conversationId.isEmpty())
+                ? getWorldState(conversationId)
+                : Uni.createFrom().item((JsonObject) null);
 
-        return worldUni.chain(worldState -> templateUni.chain(template -> {
-            JsonObject params = template != null && template.defaultParams != null
-                ? template.defaultParams : new JsonObject();
-            int resolvedWidth = width != null ? width
-                : params.getInteger("width", 512);
-            int resolvedHeight = height != null ? height
-                : params.getInteger("height", 512);
-            String resolvedWorkflowId = template != null ? template.workflowId : workflowId;
-            JsonObject graph = template != null ? template.graph : null;
+            return worldUni.chain(worldState -> templateUni.chain(template -> {
+                JsonObject params = template != null && template.defaultParams != null
+                    ? template.defaultParams : new JsonObject();
+                int resolvedWidth = width != null ? width
+                    : params.getInteger("width", 512);
+                int resolvedHeight = height != null ? height
+                    : params.getInteger("height", 512);
+                String resolvedWorkflowId = template != null ? template.workflowId : workflowId;
+                JsonObject graph = template != null ? template.graph : null;
 
-            Uni<ImageJob> jobUni;
-            if (prompt == null || prompt.isBlank()) {
-                String narrative = composeNarrative(worldState);
-                jobUni = promptEnhancer.enhance(narrative, characterId,
-                        triggerType != null ? triggerType : "scene_change", worldState)
-                    .chain(imagePrompt -> finishJob(imagePrompt.positive,
-                        joinNegative(negativePrompt, imagePrompt.negative),
+                Uni<ImageJob> jobUni;
+                if (prompt == null || prompt.isBlank()) {
+                    String narrative = composeNarrative(worldState);
+                    jobUni = promptEnhancer.enhance(narrative, characterId,
+                            triggerType != null ? triggerType : "scene_change", worldState)
+                        .map(imagePrompt -> finishJob(imagePrompt.positive,
+                            joinNegative(negativePrompt, imagePrompt.negative),
+                            resolvedWorkflowId, graph, params,
+                            resolvedWidth, resolvedHeight, referenceImages, worldState));
+                } else {
+                    jobUni = Uni.createFrom().item(finishJob(prompt, negativePrompt,
                         resolvedWorkflowId, graph, params,
-                        resolvedWidth, resolvedHeight, characterId, worldState));
-            } else {
-                jobUni = finishJob(prompt, negativePrompt, resolvedWorkflowId, graph,
-                    params, resolvedWidth, resolvedHeight, characterId, worldState);
-            }
+                        resolvedWidth, resolvedHeight, referenceImages, worldState));
+                }
 
-            return jobUni;
-        }));
+                return jobUni;
+            }));
+        });
+    }
+
+    /** True when a template is a reference-conditioned H3 graph with LoadImage slots. */
+    private static boolean needsReferences(WorkflowTemplate template) {
+        return template != null
+            && containsNodeClass(template.graph, "MiniMaxH3ReferenceToVideo")
+            && containsNodeClass(template.graph, "LoadImage");
+    }
+
+    /**
+     * Load the newest built-in template for a trigger type whose graph is not
+     * reference-conditioned; null when absent. The fallback for a character
+     * that has no reference images yet.
+     */
+    public Uni<WorkflowTemplate> getNonRef2VABuiltInWorkflow(String triggerType) {
+        String query = "SELECT workflowId, workflowJson, defaultParams FROM comfyui_workflow "
+            + "WHERE triggerType = ? AND isBuiltIn = TRUE "
+            + "AND workflowJson NOT LIKE '%MiniMaxH3ReferenceToVideo%' "
+            + "ORDER BY updatedAt DESC, createdAt DESC LIMIT 1";
+        return pool.preparedQuery(query)
+            .execute(Tuple.of(triggerType))
+            .map(rows -> rows.size() > 0 ? templateFromRow(rows.iterator().next()) : null)
+            .onFailure().recoverWithItem(err -> {
+                log.warn("Failed to load non-ref2VA built-in workflow for trigger {}: {}", triggerType, err.getMessage());
+                return null;
+            });
     }
 
     /** Load the character's reference images from disk for reference-conditioned graphs. */
@@ -233,13 +277,12 @@ public class ImageGenerationService {
         }
     }
 
-    private Uni<ImageJob> finishJob(String resolvedPrompt, String resolvedNegative,
-                                    String resolvedWorkflowId, JsonObject template,
-                                    JsonObject params, int resolvedWidth, int resolvedHeight,
-                                    String characterId, JsonObject worldState) {
-        return loadReferenceImages(characterId)
-            .map(refs -> new ImageJob(resolvedPrompt, resolvedNegative, resolvedWorkflowId,
-                template, params, resolvedWidth, resolvedHeight, refs, worldState));
+    private ImageJob finishJob(String resolvedPrompt, String resolvedNegative,
+                                String resolvedWorkflowId, JsonObject template,
+                                JsonObject params, int resolvedWidth, int resolvedHeight,
+                                List<RefImage> referenceImages, JsonObject worldState) {
+        return new ImageJob(resolvedPrompt, resolvedNegative, resolvedWorkflowId,
+            template, params, resolvedWidth, resolvedHeight, referenceImages, worldState);
     }
 
     private static WorkflowTemplate templateFromRow(Row row) {
@@ -266,6 +309,220 @@ public class ImageGenerationService {
             if (fragment != null && !fragment.isBlank()) parts.add(fragment.trim());
         }
         return String.join(", ", parts);
+    }
+
+    /**
+     * Queue the one-off initial portrait for a freshly saved character that
+     * has no avatar yet. Nonblocking by contract: callers subscribe and
+     * forget, so every step degrades to a logged error instead of failing the
+     * character save. Skips when ComfyUI is disabled, the character already
+     * has an avatar, or an in-flight portrait row (filePath pending/) already
+     * exists for the character. The row is conversation-less, so the
+     * completion consumer must tolerate a null conversationId.
+     */
+    public Uni<Void> queueInitialPortrait(String characterId) {
+        if (characterId == null || characterId.isEmpty()) {
+            return Uni.createFrom().voidItem();
+        }
+        if (!config.isComfyuiEnabled()) {
+            log.debug("ComfyUI disabled; not queueing initial portrait for character {}", characterId);
+            return Uni.createFrom().voidItem();
+        }
+        return needsInitialPortrait(characterId)
+            .chain(needed -> {
+                if (!needed) {
+                    log.info("Character {} already has an avatar or in-flight portrait; skipping auto portrait", characterId);
+                    return Uni.createFrom().<Void>voidItem();
+                }
+                // 1024x1024 on purpose: the completion consumer treats a
+                // finished 1024x1024 sheet as the character's face and derives
+                // the eight reference crops from it.
+                return prepareGeneration(null, characterId, null, null,
+                        1024, 1024, "character_portrait", null)
+                    .chain(job -> buildAndSubmitInitialPortrait(job, characterId));
+            })
+            .onFailure().invoke(err ->
+                log.error("Failed to queue initial portrait for character {}: {}", characterId, err.getMessage()));
+    }
+
+    /** True when the character has no avatar and no in-flight portrait row. */
+    private Uni<Boolean> needsInitialPortrait(String characterId) {
+        String query = "SELECT c.avatar AS avatar, "
+            + "(SELECT COUNT(*) FROM generated_image gi WHERE gi.characterId = ? "
+            + "AND gi.filePath LIKE 'pending/%') AS inFlight "
+            + "FROM `character` c WHERE c.characterUUID = ?";
+        return pool.preparedQuery(query)
+            .execute(Tuple.of(characterId, characterId))
+            .map(rows -> {
+                if (rows.size() == 0) return false;
+                Row row = rows.iterator().next();
+                String avatar = row.getString("avatar");
+                long inFlight = row.getLong("inFlight");
+                return (avatar == null || avatar.isBlank()) && inFlight == 0;
+            })
+            .onFailure().recoverWithItem(err -> {
+                log.warn("Failed to check initial portrait state for character {}: {}", characterId, err.getMessage());
+                return false;
+            });
+    }
+
+    private Uni<Void> buildAndSubmitInitialPortrait(ImageJob job, String characterId) {
+        int effectiveSteps = job.defaultParams.getInteger("steps", 20);
+        double effectiveCfg = job.defaultParams.getDouble("cfg", 7.0);
+        long seed = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
+        String imageId = UUID.randomUUID().toString();
+
+        boolean ref2VA = job.template != null && containsNodeClass(job.template, "MiniMaxH3ReferenceToVideo");
+        boolean needsRefs = ref2VA && containsNodeClass(job.template, "LoadImage");
+        if (ref2VA && needsRefs && job.referenceImages.isEmpty()) {
+            // Unreachable while prepareGeneration falls back to a plain
+            // template, but a submit without refs would render a generic sheet.
+            return Uni.createFrom().<Void>failure(new IllegalStateException(
+                "The reference-conditioned portrait workflow needs at least one reference image, "
+                + "but character " + characterId + " has none loadable."));
+        }
+
+        Uni<List<String>> uploadsUni = needsRefs
+            ? uploadReferenceImages(job.referenceImages)
+            : Uni.createFrom().item(new ArrayList<String>());
+
+        return uploadsUni.chain(names -> {
+            boolean useRef2VA = ref2VA && (!needsRefs || !names.isEmpty());
+            JsonObject workflow;
+            if (useRef2VA) {
+                workflow = workflowBuilder.buildRef2VAWorkflow(
+                    job.template, resolveRef2VAPrompt(job), seed, job.width, job.height, names);
+            } else if (job.template != null) {
+                JsonObject overrides = new JsonObject()
+                    .put("positive_prompt", job.prompt != null ? job.prompt : "")
+                    .put("negative_prompt", job.negativePrompt)
+                    .put("width", job.width)
+                    .put("height", job.height)
+                    .put("steps", effectiveSteps)
+                    .put("cfg", effectiveCfg)
+                    .put("checkpoint", config.getComfyuiDefaultCheckpoint())
+                    .put("sampler_name", config.getComfyuiDefaultSampler())
+                    .put("seed", seed);
+                String lora = config.getComfyuiDefaultLora();
+                if (!lora.isEmpty()) overrides.put("lora", lora);
+                workflow = workflowBuilder.buildFromTemplate(job.template, overrides);
+            } else {
+                workflow = workflowBuilder.buildTxt2ImgWorkflow(
+                    job.prompt != null ? job.prompt : "", job.negativePrompt,
+                    job.width, job.height, seed,
+                    config.getComfyuiDefaultCheckpoint(), effectiveSteps);
+            }
+            return insertInitialPortraitRow(imageId, characterId, job,
+                    seed, effectiveSteps, effectiveCfg)
+                .chain(ignored -> queueManager.submitWithId(imageId, null, characterId, workflow)
+                    .invoke(jobId -> log.info("Submitted ComfyUI job {} for auto portrait {}", jobId, imageId))
+                    .replaceWithVoid()
+                    .onFailure().invoke(err -> {
+                        log.error("Failed to submit ComfyUI job for auto portrait {}: {}", imageId, err.getMessage());
+                        markInitialPortraitFailed(imageId, err.getMessage());
+                    }));
+        });
+    }
+
+    private Uni<Void> insertInitialPortraitRow(String imageId, String characterId, ImageJob job,
+                                               long seed, int effectiveSteps, double effectiveCfg) {
+        JsonObject metadata = new JsonObject()
+            .put("steps", effectiveSteps)
+            .put("cfg", effectiveCfg)
+            .put("status", "pending")
+            .put("autoPortrait", true);
+        String insertQuery = """
+            INSERT INTO generated_image (imageId, conversationId, characterId, prompt, negativePrompt, workflowId, width, height, seed, metadata, filePath)
+            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+        return pool.preparedQuery(insertQuery)
+            .execute(Tuple.tuple()
+                .addValue(imageId).addValue(characterId)
+                .addValue(job.prompt).addValue(job.negativePrompt)
+                .addValue(job.workflowId).addValue(job.width).addValue(job.height)
+                .addValue(seed).addValue(metadata.encode())
+                .addValue("pending/" + imageId))
+            .replaceWithVoid()
+            .invoke(ignored -> log.info("Queued auto portrait {} for character {}", imageId, characterId));
+    }
+
+    private void markInitialPortraitFailed(String imageId, String reason) {
+        String updateQuery = """
+            UPDATE generated_image
+            SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'failed', '$.failReason', ?)
+            WHERE imageId = ?
+            """;
+        pool.preparedQuery(updateQuery)
+            .execute(Tuple.tuple()
+                .addValue(reason != null ? reason : "queue rejection")
+                .addValue(imageId))
+            .subscribe().with(
+                ignored -> log.info("Marked auto portrait {} as failed after submit rejection", imageId),
+                err -> log.error("Failed to mark auto portrait {} as failed: {}", imageId, err.getMessage()));
+    }
+
+    /** Upload reference images sequentially; returns the ComfyUI file names in order. */
+    public Uni<List<String>> uploadReferenceImages(List<RefImage> refs) {
+        if (refs == null || refs.isEmpty()) {
+            return Uni.createFrom().item(new ArrayList<String>());
+        }
+        return refs.stream()
+            .reduce(
+                Uni.createFrom().item(new ArrayList<String>()),
+                (acc, ref) -> acc.chain(names ->
+                    comfyuiClient.uploadImage(ref.filename, ref.data, "")
+                        .map(name -> {
+                            names.add(name);
+                            return names;
+                        })),
+                (a, b) -> a);
+    }
+
+    /**
+     * Compose the H3 prompt: the mode text (avatar/portrait/sheet from the
+     * template's defaultParams; the sheet text already lives in the graph),
+     * world-state slots filled, then the enhanced prompt appended as
+     * additional guidance.
+     */
+    public String resolveRef2VAPrompt(ImageJob job) {
+        String base = null;
+        JsonObject modes = job.defaultParams.getJsonObject("modes", new JsonObject());
+        String mode = modeNameFor(job.width, job.height);
+        if (mode != null) base = modes.getString(mode + "Prompt");
+        if (base == null) base = templatePromptText(job.template);
+        String text = com.eonmux.chatllm.comfyui.ComfyUIWorkflowBuilder.fillPromptSlots(base, job.worldState);
+        if (job.prompt != null && !job.prompt.isBlank() && !text.contains(job.prompt.trim())) {
+            text = text + " " + job.prompt.trim();
+        }
+        return text;
+    }
+
+    private static String modeNameFor(int width, int height) {
+        if (width == 1024 && height == 1024) return "sheet";
+        if (width == 768 && height == 768) return "avatar";
+        if (width == 832 && height == 1216) return "portrait";
+        return null;
+    }
+
+    private static String templatePromptText(JsonObject template) {
+        if (template == null) return "";
+        for (String nodeId : template.fieldNames()) {
+            if (template.getValue(nodeId) instanceof JsonObject node
+                    && "CLIPTextEncode".equals(node.getString("class_type", ""))) {
+                return node.getJsonObject("inputs").getString("text", "");
+            }
+        }
+        return "";
+    }
+
+    /** True when any top-level node in the graph has the given class_type. */
+    public static boolean containsNodeClass(JsonObject workflow, String classType) {
+        if (workflow == null) return false;
+        for (String nodeId : workflow.fieldNames()) {
+            if (workflow.getValue(nodeId) instanceof JsonObject node
+                    && classType.equals(node.getString("class_type", ""))) return true;
+        }
+        return false;
     }
 
     public Uni<List<GeneratedImage>> getImages(String conversationId, Integer limit) {
@@ -295,7 +552,8 @@ public class ImageGenerationService {
                 .addValue(width).addValue(height).addValue(seed).addValue(sceneContext))
             .map(v -> GeneratedImage.builder()
                 .imageId(UUID.fromString(id))
-                .conversationId(UUID.fromString(conversationId))
+                // Conversation-less rows (auto-queued initial portraits) exist.
+                .conversationId(conversationId != null ? UUID.fromString(conversationId) : null)
                 .prompt(prompt)
                 .filePath(filePath)
                 .width(width)
@@ -308,7 +566,7 @@ public class ImageGenerationService {
     private GeneratedImage mapRowToImage(Row row) {
         GeneratedImage img = new GeneratedImage();
         img.setImageId(UUID.fromString(row.getString("imageId")));
-        img.setConversationId(UUID.fromString(row.getString("conversationId")));
+        if (row.getString("conversationId") != null) img.setConversationId(UUID.fromString(row.getString("conversationId")));
         if (row.getString("messageId") != null) img.setMessageId(UUID.fromString(row.getString("messageId")));
         if (row.getString("characterId") != null) img.setCharacterId(UUID.fromString(row.getString("characterId")));
         img.setPrompt(row.getString("prompt"));

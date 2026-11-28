@@ -55,6 +55,8 @@ public class CharacterService {
     private CacheHelper<Character> cacheHelper;
     @Inject
     ServiceHelper serviceHelper;
+    @Inject
+    ImageGenerationService imageGenerationService;
 
 
     @PostConstruct
@@ -235,6 +237,17 @@ public class CharacterService {
                                 character.setDislikes(dislikes);
                                 character.setUpdatedAt(now.toString());
                                 return character;
+                            })
+                            // An AI-generated character has no avatar: queue its
+                            // first portrait behind the response. Nonblocking;
+                            // queueInitialPortrait skips when ComfyUI is off.
+                            .chain(character2 -> {
+                                imageGenerationService.queueInitialPortrait(character2.getId().toString())
+                                    .subscribe().with(
+                                        ignored -> {},
+                                        err -> log.warn("Failed to queue initial portrait for generated character {}: {}",
+                                            character2.getId(), err.getMessage()));
+                                return Uni.createFrom().item(character2);
                             });
                     });
             })

@@ -17,6 +17,7 @@ import io.vertx.sqlclient.Pool;
 import io.vertx.sqlclient.Tuple;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import lombok.extern.slf4j.Slf4j;
 import org.eclipse.microprofile.graphql.*;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -26,10 +27,12 @@ import java.util.concurrent.CompletableFuture;
 
 @GraphQLApi
 @ApplicationScoped
+@Slf4j
 public class CharacterRosterResolver {
     @Inject Vertx vertx;
     @Inject Pool mysqlPool;
     @Inject GraphQLAuthContext graphQLAuthContext;
+    @Inject com.eonmux.chatllm.services.ImageGenerationService imageGenerationService;
 
     @Mutation
     public @NonNull CompletableFuture<List<@NonNull CharacterDraft>> generateCharacterRoster(
@@ -172,6 +175,17 @@ public class CharacterRosterResolver {
                         .map(characters))
                 .map(saved -> {
                     vertx.eventBus().publish("user:" + auth.getUserId() + ":characters:updated", new JsonObject().put("rosterSize", saved.size()));
+                    // AI roster members saved without an avatar get their first
+                    // portrait queued behind the response: nonblocking, and a
+                    // no-op when ComfyUI is off or a portrait is already in
+                    // flight for the member.
+                    for (Character member : saved) {
+                        if (member.getAvatar() != null && !member.getAvatar().isBlank()) continue;
+                        imageGenerationService.queueInitialPortrait(member.getId().toString())
+                            .subscribe().with(
+                                ignored -> {},
+                                err -> log.error("Auto portrait for roster member {} failed: {}", member.getId(), err.getMessage()));
+                    }
                     return saved;
                 }).toCompletionStage().toCompletableFuture();
     }
