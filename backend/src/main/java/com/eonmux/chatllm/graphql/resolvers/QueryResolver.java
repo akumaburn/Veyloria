@@ -807,15 +807,72 @@ public class QueryResolver {
                                 character.setIsFavorite(row.getBoolean("isFavorite"));
                                 characters.add(character);
                             });
-
-                            return CharacterPagination.builder()
-                                .items(characters)
-                                .totalCount(totalCount)
-                                .hasMore(offset + characters.size() < totalCount)
-                                .build();
-                        });
+                            return characters;
+                        })
+                        .chain(this::withPortraitStatus)
+                        .map(list -> CharacterPagination.builder()
+                            .items(list)
+                            .totalCount(totalCount)
+                            .hasMore(offset + list.size() < totalCount)
+                            .build());
                 });
 
+    }
+
+    /**
+     * Resolve each character's auto-portrait status from its newest
+     * generated_image row carrying autoPortrait:true in a single query:
+     * pending → "queued", complete → "complete", failed → "failed" (with
+     * the stored reason). Characters without such a row get "none". A lookup
+     * failure degrades to "none" for every character — the portrait status
+     * is an enrichment, it must never break the character list itself.
+     */
+    private Uni<List<Character>> withPortraitStatus(List<Character> characters) {
+        if (characters == null || characters.isEmpty()) {
+            return Uni.createFrom().item(characters == null ? List.of() : characters);
+        }
+        List<String> ids = new ArrayList<>();
+        for (Character c : characters) ids.add(c.getId().toString());
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < ids.size(); i++) in.append(i == 0 ? "?" : ",?");
+        String sql = "SELECT characterId, "
+            + "JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.status')) AS portraitStatus, "
+            + "JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.failReason')) AS failReason "
+            + "FROM generated_image "
+            + "WHERE JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.autoPortrait')) = 'true' "
+            + "AND characterId IN (" + in + ") "
+            + "ORDER BY createdAt DESC";
+        return mysqlPool.preparedQuery(sql)
+            .execute(Tuple.from(ids.toArray(new String[0])))
+            .map(rows -> {
+                Map<String, String[]> latest = new HashMap<>();
+                rows.forEach(row -> {
+                    String cid = row.getString("characterId");
+                    if (cid == null || latest.containsKey(cid)) return; // newest row wins
+                    String raw = row.getString("portraitStatus");
+                    String mapped;
+                    if ("pending".equals(raw)) mapped = "queued";
+                    else if ("complete".equals(raw)) mapped = "complete";
+                    else if ("failed".equals(raw)) mapped = "failed";
+                    else mapped = "queued"; // defensive: unknown value behaves as in-flight
+                    latest.put(cid, new String[]{mapped, row.getString("failReason")});
+                });
+                for (Character c : characters) {
+                    String[] s = latest.get(c.getId().toString());
+                    if (s == null) {
+                        c.setPortraitStatus("none");
+                        continue;
+                    }
+                    c.setPortraitStatus(s[0]);
+                    c.setPortraitError("failed".equals(s[0]) ? s[1] : null);
+                }
+                return characters;
+            })
+            .onFailure()
+            .call(t -> {
+                log.warn("Failed to resolve auto-portrait status; degrading to 'none' for {} characters", characters.size(), t);
+                return Uni.createFrom().item(characters);
+            });
     }
 
     /**
@@ -847,7 +904,10 @@ public class QueryResolver {
                     } else {
                         return null;
                     }
-                });
+                })
+                .chain(character -> character == null
+                    ? Uni.createFrom().item((Character) null)
+                    : withPortraitStatus(List.of(character)).map(list -> list.get(0)));
 
     }
 

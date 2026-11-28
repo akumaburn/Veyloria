@@ -1,9 +1,14 @@
 package com.eonmux.chatllm.comfyui;
 
 import com.eonmux.chatllm.config.AppConfig;
+import com.eonmux.chatllm.config.RoleplayEventAddresses;
+import com.eonmux.chatllm.services.SheetRefService;
+import com.eonmux.chatllm.utils.Time4JHelper;
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.json.JsonObject;
 import io.vertx.mutiny.core.Vertx;
+import io.vertx.mutiny.sqlclient.Pool;
+import io.vertx.mutiny.sqlclient.Tuple;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -27,25 +32,61 @@ public class ComfyUIQueueManager {
     private final Vertx vertx;
     private final AppConfig config;
     private final ComfyUIClient client;
+    // The manager owns job→row persistence end-to-end. The old design
+    // published comfyui.job.complete/failed over the event bus to the
+    // ImageResolver consumer, whose pool UPDATE Unis silently never
+    // terminated (observed at boot: row stuck `pending` while ComfyUI had
+    // already finished the render), so the row was never marked complete.
+    private final Pool mysqlPool;
+    private final SheetRefService sheetRefService;
     private final Queue<QueueItem> pendingQueue = new ConcurrentLinkedQueue<>();
     private final Map<String, QueueItem> activeJobs = new ConcurrentHashMap<>();
     private final Map<String, Integer> pollCounters = new ConcurrentHashMap<>();
-    private final Map<String, Long> activePollTimers = new ConcurrentHashMap<>();
+    // Consecutive poll errors (timeouts, connection failures) per job. A
+    // transiently unreachable ComfyUI must not kill a job on the first blip,
+    // but a peer that is down for good must not be polled for 10 minutes
+    // before the iteration cap notices.
+    private final Map<String, Integer> pollErrors = new ConcurrentHashMap<>();
+    // One sweep task on a dedicated daemon thread drives ALL completion
+    // detection. Replaces the old per-job vertx.setPeriodic timers: a
+    // periodic timer's handler that throws (or a request Uni that never
+    // terminates) silently kills just that job's timer, and the failure was
+    // invisible. A single sweep with per-job try/catch and hard
+    // CompletableFuture.get(timeout) bounds keeps one wedged job from stalling
+    // the others, and the timeout is armed at call time — it does not depend
+    // on the request Uni emitting onSubscribe.
+    private java.util.concurrent.ScheduledExecutorService sweepScheduler;
 
     // Limit concurrent jobs to 1 (serial processing). Previously processQueue
     // polled an item on every submit with no concurrency guard, so concurrent
     // submits could run multiple jobs at once against a single-GPU ComfyUI.
     private static final int MAX_CONCURRENT_JOBS = 1;
     // Hard cap on poll iterations so a job that never completes (ComfyUI crash,
-    // eviction, network) doesn't poll forever. At 2s/poll this is ~10 minutes.
+    // eviction, network) doesn't poll forever. At 2s/sweep this is ~10 minutes.
     private static final int MAX_POLL_ITERATIONS = 300;
     private static final int TOTAL_STEPS = 20;
+    // Hard bound for a single /history (or output) request. The Vert.x mutiny
+    // WebClient request Uni can wedge without any terminal event (observed:
+    // no onSubscribe, so Uni-level timeout guards never arm); Future.get is
+    // the only bound that is armed at call time.
+    private static final long POLL_TIMEOUT_SECONDS = 10;
+    // Hard bound for the row-persistence queries run on the sweep thread at
+    // completion/failure. await().atMost() arms its deadline at call time, so
+    // a wedged pool Uni (no onSubscribe, no terminal event) still resolves
+    // as a TimeoutException instead of stalling the sweep forever.
+    private static final long DB_TIMEOUT_SECONDS = 10;
+    // Consecutive sweep errors tolerated before a job is failed.
+    private static final int MAX_CONSECUTIVE_POLL_ERRORS = 5;
+    private static final long SWEEP_INTERVAL_MS = 2000;
 
     @Inject
-    public ComfyUIQueueManager(Vertx vertx, AppConfig config, ComfyUIClient client) {
+    public ComfyUIQueueManager(Vertx vertx, AppConfig config, ComfyUIClient client,
+                                Pool mysqlPool, SheetRefService sheetRefService) {
         this.vertx = vertx;
         this.config = config;
         this.client = client;
+        this.mysqlPool = mysqlPool;
+        this.sheetRefService = sheetRefService;
     }
 
     // Default constructor for CDI proxying.
@@ -53,11 +94,20 @@ public class ComfyUIQueueManager {
         this.vertx = null;
         this.config = null;
         this.client = null;
+        this.mysqlPool = null;
+        this.sheetRefService = null;
     }
 
     @PostConstruct
     void init() {
-        log.info("ComfyUIQueueManager initialized (maxQueueSize={})", config.getComfyuiMaxQueueSize());
+        sweepScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "comfyui-sweep");
+            t.setDaemon(true);
+            return t;
+        });
+        sweepScheduler.scheduleAtFixedRate(this::sweepActiveJobs, SWEEP_INTERVAL_MS, SWEEP_INTERVAL_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        log.info("ComfyUIQueueManager initialized (maxQueueSize={}, sweepIntervalMs={})",
+            config.getComfyuiMaxQueueSize(), SWEEP_INTERVAL_MS);
     }
 
     @Data
@@ -76,6 +126,11 @@ public class ComfyUIQueueManager {
         private String resultUrl;
         private LocalDateTime createdAt;
         private LocalDateTime completedAt;
+        // Optional callback fired with the ComfyUI prompt id as soon as
+        // /prompt accepts the job. Callers persist it on their DB row so a
+        // backend restart can reconcile the in-flight job from ComfyUI's
+        // /history. Never invoked from the sweep thread's completion path.
+        private transient java.util.function.Consumer<String> onPromptId;
     }
 
     public Uni<String> submit(String conversationId, String characterId, JsonObject workflow) {
@@ -86,11 +141,20 @@ public class ComfyUIQueueManager {
 
     /**
      * Submit using a caller-supplied job ID. Use this when the caller already
-     * has a primary key (e.g. the generated_image.imageId) so the
-     * {@code comfyui.job.complete} event's {@code jobId} matches that row,
-     * allowing the completion consumer to UPDATE the correct record.
+     * has a primary key (e.g. the generated_image.imageId) so the completion
+     * persistence ({@code UPDATE ... WHERE imageId = ?}) matches that row.
      */
     public Uni<String> submitWithId(String jobId, String conversationId, String characterId, JsonObject workflow) {
+        return submitWithId(jobId, conversationId, characterId, workflow, null);
+    }
+
+    /**
+     * Same as {@link #submitWithId(String, String, String, JsonObject)} plus a
+     * callback receiving the ComfyUI prompt id once /prompt accepts the job,
+     * so the caller can persist it for post-restart reconciliation.
+     */
+    public Uni<String> submitWithId(String jobId, String conversationId, String characterId,
+                                     JsonObject workflow, java.util.function.Consumer<String> onPromptId) {
         if (pendingQueue.size() + activeJobs.size() >= config.getComfyuiMaxQueueSize()) {
             return Uni.createFrom().failure(new RuntimeException("Image generation queue is full (max " + config.getComfyuiMaxQueueSize() + ")"));
         }
@@ -104,10 +168,35 @@ public class ComfyUIQueueManager {
         item.setStatus("pending");
         item.setProgress(0f);
         item.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
+        item.setOnPromptId(onPromptId);
 
         pendingQueue.add(item);
         processQueue();
         return Uni.createFrom().item(item.getJobId());
+    }
+
+    /**
+     * Re-adopt a job whose ComfyUI prompt id is already known (startup
+     * reconciliation of rows left `pending` by a backend restart). The sweep
+     * picks it up on its next cycle and completes it from ComfyUI's /history
+     * when the render is done.
+     */
+    public void adoptInFlightJob(String jobId, String promptId, String conversationId, String characterId) {
+        QueueItem existing = activeJobs.get(jobId);
+        if (existing != null) {
+            existing.setPromptId(promptId);
+            return;
+        }
+        QueueItem item = new QueueItem();
+        item.setJobId(jobId);
+        item.setPromptId(promptId);
+        item.setConversationId(conversationId);
+        item.setCharacterId(characterId);
+        item.setStatus("processing");
+        item.setProgress(0f);
+        item.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
+        activeJobs.put(jobId, item);
+        log.info("Adopted in-flight ComfyUI job {} (prompt {}) for reconciliation", jobId, promptId);
     }
 
     public Uni<QueueItem> getStatus(String jobId) {
@@ -147,98 +236,210 @@ public class ComfyUIQueueManager {
                     item.setStatus("processing");
                     log.info("ComfyUI job {} queued as prompt {}", item.getJobId(), promptId);
                     publishProgress(item.getConversationId(), item.getJobId(), 0.0, 0, TOTAL_STEPS, "processing");
-                    startPolling(item);
+                    // The shared sweep (sweepScheduler) drives completion
+                    // detection; no per-job timer is started here.
+                    java.util.function.Consumer<String> cb = item.getOnPromptId();
+                    if (cb != null) {
+                        try {
+                            cb.accept(promptId);
+                        } catch (RuntimeException e) {
+                            log.warn("promptId callback for job {} failed: {}", item.getJobId(), e.getMessage());
+                        }
+                    }
                 },
                 err -> {
                     // Centralized cleanup: frees the slot, drains the queue,
-                    // and publishes comfyui.job.failed so the resolver can
-                    // mark the row `failed` (an inline cleanup here predated
-                    // failJob and leaked pollCounters + the event).
+                    // and marks the row `failed` (an inline cleanup here
+                    // predated failJob and leaked pollCounters + the event).
                     failJob(item, err.getMessage());
                 });
     }
 
-    private void startPolling(QueueItem item) {
-        long timerId = vertx.setPeriodic(2000, id -> {
-            if (item.getPromptId() == null) return;
+    /**
+     * One sweep over all active jobs, driven by the shared scheduler thread.
+     * Runs even when ComfyUI is briefly unreachable: each job is isolated in
+     * its own try/catch, so one wedged peer can never stall the others.
+     */
+    private void sweepActiveJobs() {
+        for (QueueItem item : new ArrayList<>(activeJobs.values())) {
+            try {
+                sweepOne(item);
+            } catch (Throwable t) {
+                // Belt and braces: sweepOne catches its own I/O, this guards
+                // against anything unexpected (NPE on a half-initialized item,
+                // ...) so the scheduled task itself can never die.
+                log.error("ComfyUI sweep failed for job {}: {}", item.getJobId(), t.toString(), t);
+            }
+        }
+    }
 
-            // Bounded polling: give up after a maximum number of iterations so a
-            // job that never completes (ComfyUI crash/eviction/network) doesn't
-            // poll forever and leak the timer + activeJobs slot.
-            Integer count = pollCounters.get(item.getJobId());
-            if (count != null && count >= MAX_POLL_ITERATIONS) {
-                vertx.cancelTimer(id);
-                activePollTimers.remove(item.getJobId());
-                failJob(item, "ComfyUI generation timed out after " + (MAX_POLL_ITERATIONS * 2) + "s");
+    /**
+     * Poll one job with a hard {@code Future.get} bound. Completion detection is
+     * identical to the old per-timer poll: a /history entry with
+     * {@code status.completed} or an {@code outputs} section means the render
+     * is done.
+     */
+    private void sweepOne(QueueItem item) {
+        if (item.getPromptId() == null) return;
+
+        int count = pollCounters.merge(item.getJobId(), 1, Integer::sum);
+        if (count >= MAX_POLL_ITERATIONS) {
+            failJob(item, "ComfyUI generation timed out after " + (MAX_POLL_ITERATIONS * SWEEP_INTERVAL_MS / 1000) + "s");
+            return;
+        }
+
+        JsonObject progress;
+        try {
+            // Bounded blocking poll on the sweep thread: await().atMost() arms
+            // its deadline at call time, so it fires even when the request Uni
+            // wedges without emitting (the old Uni-level timeout guards armed
+            // in onSubscribe and never ran — root cause of the 14:41 stall).
+            // atMost throws TimeoutException without declaring it, so the
+            // catch below is a plain Exception with an instanceof check.
+            progress = client.getProgress(item.getPromptId())
+                .await().atMost(java.time.Duration.ofSeconds(POLL_TIMEOUT_SECONDS));
+        } catch (Exception e) {
+            String reason = (e instanceof java.util.concurrent.TimeoutException)
+                ? "progress poll timed out after " + POLL_TIMEOUT_SECONDS + "s"
+                : "progress poll failed: " + e.getMessage();
+            handlePollError(item, reason);
+            return;
+        }
+        pollErrors.remove(item.getJobId());
+
+        JsonObject status = progress.getJsonObject("status", new JsonObject());
+        boolean completed = status.getBoolean("completed", false) || progress.containsKey("outputs");
+        log.debug("ComfyUI job {} poll: completed={} statusStr={}",
+            item.getJobId(), completed, status.getString("status_str", "<none>"));
+
+        if (!completed) {
+            // Estimate progress based on poll count (rough approximation)
+            int c = count;
+            int currentStep = Math.min(c, TOTAL_STEPS);
+            double estimatedProgress = Math.min((double) currentStep / TOTAL_STEPS, 0.95);
+            publishProgress(item.getConversationId(), item.getJobId(), estimatedProgress, currentStep, TOTAL_STEPS, "running");
+            return;
+        }
+
+        item.setStatus("complete");
+        item.setProgress(1.0f);
+        item.setCompletedAt(LocalDateTime.now(ZoneOffset.UTC));
+        pollCounters.remove(item.getJobId());
+        publishProgress(item.getConversationId(), item.getJobId(), 1.0, TOTAL_STEPS, TOTAL_STEPS, "complete");
+
+        List<String> images;
+        try {
+            images = client.getOutputImages(item.getPromptId())
+                .await().atMost(java.time.Duration.ofSeconds(POLL_TIMEOUT_SECONDS));
+        } catch (Exception e) {
+            // The render exists in ComfyUI's output directory; failing the row
+            // with the exact reason keeps it actionable instead of pending
+            // forever (the old silent-stall mode).
+            failJob(item, "output image retrieval failed: " + e.getMessage());
+            return;
+        }
+        if (!images.isEmpty()) {
+            item.setResultUrl(images.get(0));
+        }
+        activeJobs.remove(item.getJobId());
+        log.info("ComfyUI job {} complete: resultUrl={}", item.getJobId(), item.getResultUrl());
+
+        // Persist the completion directly. jobId is the caller-correlated ID
+        // (imageId) when submitWithId was used. seed carries the noise seed
+        // captured at submit time for reproducibility; null when the graph had
+        // no recognizable seed node, in which case the COALESCE keeps the
+        // row's seed. Runs on the sweep thread with hard query bounds — the
+        // event-bus consumer that used to do this had pool Unis that
+        // silently never terminated, leaving rows `pending` forever.
+        completeJob(item);
+
+        processQueue();
+    }
+
+    /**
+     * Mark the row complete and run the post-completion work (conversation
+     * topic publish, avatar + sheet-crop derivation for 1024x1024 character
+     * sheets). Called on the sweep thread right after the job leaves
+     * {@code activeJobs}, so a failure here must not stall the queue: every
+     * step is bounded and everything is wrapped in try/catch.
+     */
+    private void completeJob(QueueItem item) {
+        try {
+            String updateQuery = "UPDATE generated_image SET filePath = ?, seed = COALESCE(?, seed), metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'complete') WHERE imageId = ?";
+            mysqlPool.preparedQuery(updateQuery)
+                .execute(Tuple.of(item.getResultUrl(), item.getSeed(), item.getJobId()))
+                .await().atMost(java.time.Duration.ofSeconds(DB_TIMEOUT_SECONDS));
+            log.info("ComfyUI job {} row marked complete", item.getJobId());
+
+            String selectQuery = "SELECT imageId, conversationId, characterId, prompt, negativePrompt, width, height, seed, filePath, thumbnailPath, sceneContext, createdAt FROM generated_image WHERE imageId = ?";
+            var rows = mysqlPool.preparedQuery(selectQuery)
+                .execute(Tuple.of(item.getJobId()))
+                .await().atMost(java.time.Duration.ofSeconds(DB_TIMEOUT_SECONDS));
+            if (rows.size() == 0) {
+                log.warn("ComfyUI job {} complete but no generated_image row found", item.getJobId());
                 return;
             }
+            var row = rows.iterator().next();
+            String rowConversationId = row.getString("conversationId");
+            if (rowConversationId != null) {
+                // Conversation rows publish IMAGE_GENERATED so the chat UI
+                // refreshes; conversation-less rows (auto-queued initial
+                // portraits) skip the topic and keep the avatar work below.
+                JsonObject event = new JsonObject()
+                    .put("imageId", row.getString("imageId"))
+                    .put("conversationId", rowConversationId)
+                    .put("characterId", row.getString("characterId"))
+                    .put("prompt", row.getString("prompt"))
+                    .put("negativePrompt", row.getString("negativePrompt"))
+                    .put("filePath", row.getString("filePath"))
+                    .put("thumbnailPath", row.getString("thumbnailPath"))
+                    .put("width", row.getInteger("width"))
+                    .put("height", row.getInteger("height"))
+                    .put("seed", row.getLong("seed"))
+                    .put("sceneContext", row.getString("sceneContext"))
+                    .put("createdAt", row.getLocalDateTime("createdAt") != null ? Time4JHelper.localDateTimeToString(row.getLocalDateTime("createdAt")) : null);
+                vertx.eventBus().publish(RoleplayEventAddresses.IMAGE_GENERATED + rowConversationId, event);
+            }
 
-            client.getProgress(item.getPromptId())
-                .subscribe().with(
-                    progress -> {
-                        JsonObject status = progress.getJsonObject("status", new JsonObject());
-                        boolean completed = status.getBoolean("completed", false) ||
-                            progress.containsKey("outputs");
+            // A finished 1024x1024 character sheet is the character's face:
+            // point the avatar at it and derive the eight reference crops.
+            Integer w = row.getInteger("width");
+            Integer h = row.getInteger("height");
+            String refCharacterId = row.getString("characterId");
+            if (w != null && h != null && w == 1024 && h == 1024
+                && refCharacterId != null && !refCharacterId.isEmpty()) {
+                String avatarQuery = "UPDATE `character` SET avatar = ? WHERE characterUUID = ?";
+                mysqlPool.preparedQuery(avatarQuery)
+                    .execute(Tuple.of(item.getResultUrl(), refCharacterId))
+                    .await().atMost(java.time.Duration.ofSeconds(DB_TIMEOUT_SECONDS));
+                log.info("Set character {} avatar from image {}", refCharacterId, item.getJobId());
+                sheetRefService.deriveReferences(refCharacterId, item.getResultUrl())
+                    .await().atMost(java.time.Duration.ofSeconds(DB_TIMEOUT_SECONDS * 3));
+                log.info("Derived sheet reference crops for character {} from image {}", refCharacterId, item.getJobId());
+            }
+        } catch (Throwable t) {
+            // The render exists in ComfyUI's output; the row (and the queue)
+            // must not die with it. The startup reconciliation marks a
+            // leftover `pending` row failed on the next boot, so a wedged
+            // persistence step degrades to a visible log + stale row, never
+            // a stuck queue.
+            log.error("Failed to persist completion for ComfyUI job {}: {}", item.getJobId(), t.toString(), t);
+        }
+    }
 
-                        if (completed) {
-                            vertx.cancelTimer(id);
-                            activePollTimers.remove(item.getJobId());
-                            item.setStatus("complete");
-                            item.setProgress(1.0f);
-                            item.setCompletedAt(java.time.LocalDateTime.now(ZoneOffset.UTC));
-                            pollCounters.remove(item.getJobId());
-
-                            publishProgress(item.getConversationId(), item.getJobId(), 1.0, TOTAL_STEPS, TOTAL_STEPS, "complete");
-
-                            // Get output images
-                            client.getOutputImages(item.getPromptId())
-                                .subscribe().with(
-                                    images -> {
-                                        if (!images.isEmpty()) {
-                                            item.setResultUrl(images.get(0));
-                                        }
-                                        activeJobs.remove(item.getJobId());
-
-                                        // Publish completion event. jobId is the
-                                        // caller-correlated ID (imageId) when
-                                        // submitWithId was used. seed carries the
-                                        // noise seed captured at submit time for
-                                        // reproducibility; null when the graph had
-                                        // no recognizable seed node, in which case
-                                        // the consumer's COALESCE keeps the row's
-                                        // seed.
-                                        vertx.eventBus().publish("comfyui.job.complete",
-                                            new JsonObject()
-                                                .put("jobId", item.getJobId())
-                                                .put("conversationId", item.getConversationId())
-                                                .put("resultUrl", item.getResultUrl())
-                                                .put("seed", item.getSeed()));
-
-                                        processQueue();
-                                    },
-                                    err -> {
-                                        log.warn("Failed to get output images: {}", err.getMessage());
-                                        activeJobs.remove(item.getJobId());
-                                        processQueue();
-                                    });
-                        } else {
-                            // Estimate progress based on poll count (rough approximation)
-                            int c = pollCounters.merge(item.getJobId(), 1, Integer::sum);
-                            int currentStep = Math.min(c, TOTAL_STEPS);
-                            double estimatedProgress = Math.min((double) currentStep / TOTAL_STEPS, 0.95);
-                            publishProgress(item.getConversationId(), item.getJobId(), estimatedProgress, currentStep, TOTAL_STEPS, "running");
-                        }
-                    },
-                    err -> {
-                        // Fail the job, cancel its timer, free the active slot,
-                        // and drain the queue. Previously the timer kept firing
-                        // on a dead job forever and the rest of the queue stalled.
-                        vertx.cancelTimer(id);
-                        activePollTimers.remove(item.getJobId());
-                        failJob(item, "ComfyUI progress polling failed: " + err.getMessage());
-                    });
-        });
-        activePollTimers.put(item.getJobId(), timerId);
+    /**
+     * Count a transient poll error; fail the job only after a run of
+     * consecutive failures so a brief peer hiccup doesn't kill a render.
+     */
+    private void handlePollError(QueueItem item, String reason) {
+        int errors = pollErrors.merge(item.getJobId(), 1, Integer::sum);
+        if (errors >= MAX_CONSECUTIVE_POLL_ERRORS) {
+            pollErrors.remove(item.getJobId());
+            failJob(item, "repeated ComfyUI poll failures, last: " + reason);
+        } else {
+            log.warn("ComfyUI job {} poll error ({}/{}): {}",
+                item.getJobId(), errors, MAX_CONSECUTIVE_POLL_ERRORS, reason);
+        }
     }
 
     /**
@@ -327,15 +528,19 @@ public class ComfyUIQueueManager {
         pollCounters.remove(item.getJobId());
         publishProgress(item.getConversationId(), item.getJobId(), 0.0, 0, TOTAL_STEPS, "failed");
         log.warn("ComfyUI job {} failed: {}", item.getJobId(), reason);
-        // The DB row was inserted `pending` by the resolver; without this event
+        // The DB row was inserted `pending` by the caller; without this update
         // a queuePrompt rejection (peer 400, node missing, ...) leaves it
-        // `pending` forever. The ImageResolver consumer marks it `failed`.
-        if (item.getJobId() != null) {
-            vertx.eventBus().publish("comfyui.job.failed", new JsonObject()
-                .put("jobId", item.getJobId())
-                .put("conversationId", item.getConversationId())
-                .put("reason", reason));
-        }
+        // `pending` forever. failJob also runs from event-loop threads
+        // (processQueue), so this stays a non-blocking subscribe; the
+        // timeout guard makes a wedged pool Uni visible instead of silent.
+        String failQuery = "UPDATE generated_image SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'failed', '$.failReason', ?) WHERE imageId = ?";
+        mysqlPool.preparedQuery(failQuery)
+            .execute(Tuple.of(reason, item.getJobId()))
+            .ifNoItem().after(java.time.Duration.ofSeconds(DB_TIMEOUT_SECONDS))
+            .failWith(() -> new java.util.concurrent.TimeoutException("row-failed UPDATE for job " + item.getJobId() + " took longer than " + DB_TIMEOUT_SECONDS + "s"))
+            .subscribe().with(
+                ignored -> log.info("ComfyUI job {} row marked failed", item.getJobId()),
+                err -> log.error("Failed to mark image row {} failed: {}", item.getJobId(), err.getMessage()));
         processQueue();
     }
 
@@ -353,7 +558,8 @@ public class ComfyUIQueueManager {
 
     @PreDestroy
     public void stop() {
-        activePollTimers.values().forEach(vertx::cancelTimer);
-        activePollTimers.clear();
+        if (sweepScheduler != null) {
+            sweepScheduler.shutdownNow();
+        }
     }
 }

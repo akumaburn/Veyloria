@@ -47,6 +47,11 @@ interface CharacterState {
 
   // Actions
   fetchCharacters: (filter?: string, page?: number, limit?: number) => Promise<void>;
+  /**
+   * Silent refetch of the current page: no loading state, no error banner —
+   * used by the portrait-status poll so the grid never flickers.
+   */
+  refreshCharacters: (filter?: string) => Promise<void>;
   fetchCharacter: (id: string) => Promise<Character | null>;
   createCharacter: (
     character: Partial<Character> & { lawfulness?: number; goodness?: number },
@@ -129,6 +134,34 @@ export const useCharacterStore = create<CharacterState>()(
             set((state) => {
               setError(state, handleStoreError(error, 'Failed to fetch characters'));
             });
+          }
+        },
+
+        refreshCharacters: async (filter) => {
+          const state = get();
+          const effectiveFilter = (filter ?? state.filter) as 'all' | 'mine' | 'public' | 'favorites';
+          const limit = 20;
+          const offset = (state.page - 1) * limit;
+          try {
+            const { data } = await apolloClient.query({
+              query: CHARACTERS_QUERY,
+              variables: {
+                filter: effectiveFilter !== 'all' ? { isPublic: effectiveFilter === 'public' } : undefined,
+                limit,
+                offset,
+              },
+              fetchPolicy: 'network-only',
+            });
+            set((draft) => {
+              draft.characters = data.characters.items;
+              draft.userCharacters = draft.characters.filter((c: Character) => !c.isPublic);
+              draft.publicCharacters = draft.characters.filter((c: Character) => c.isPublic);
+              draft.hasMore = data.characters.hasMore;
+            });
+          } catch (error) {
+            // A silent refresh must not turn the grid into an error banner;
+            // the next poll retries.
+            console.error('Failed to refresh characters:', error);
           }
         },
 

@@ -54,6 +54,14 @@ public class Character {
     // Note: initialPrompt removed - use greeting instead (getter/setter provided for backwards compatibility)
     private String examples;
     private String avatar;
+    // Status of the auto-queued initial portrait, resolved from the
+    // character's newest generated_image row carrying autoPortrait:true:
+    // "none" (no portrait row), "queued" (row pending), "complete", or
+    // "failed". Null when a resolver did not enrich the character (e.g.
+    // locally built objects); clients treat null the same as "none".
+    private String portraitStatus;
+    // Failure reason for a failed portrait; null otherwise.
+    private String portraitError;
     private Boolean isDefault;
     @Builder.Default
     private Boolean isPublic = false; // New field with default

@@ -424,6 +424,8 @@ export const CHARACTER_FRAGMENT = gql`
     description
     personality
     avatar
+    portraitStatus
+    portraitError
     greeting
     systemPrompt
     temperature

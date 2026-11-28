@@ -38,6 +38,9 @@ public class ApplicationLifecycle {
     @Inject
     AppConfig config;
 
+    @Inject
+    com.eonmux.chatllm.services.ImageGenerationService imageGenerationService;
+
     /**
      * Called when Quarkus has finished starting all extensions and the
      * application is ready to serve requests.
@@ -55,8 +58,22 @@ public class ApplicationLifecycle {
         ensureUploadsDirectory();
         ensureRelationshipSchema();
         seedDebugUser();
+        reconcileStalePortraits();
 
         log.info("Veyloria backend started successfully");
+    }
+
+    /**
+     * Adopt or fail auto-portrait rows a previous process left `pending`:
+     * in-memory ComfyUI job state does not survive a backend restart, so
+     * rows that record a prompt id are re-adopted by the sweep and rows
+     * without one are failed with an explicit reason. Runs after the schema
+     * guards so the generated_image table is guaranteed present.
+     */
+    private void reconcileStalePortraits() {
+        imageGenerationService.reconcileStalePortraits().subscribe().with(
+            ignored -> log.info("Stale portrait reconciliation complete"),
+            err -> log.error("Stale portrait reconciliation failed: {}", err.getMessage()));
     }
 
     /** Additive relationship and alignment tables for existing installations and fresh databases. */

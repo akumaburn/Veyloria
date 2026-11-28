@@ -414,7 +414,8 @@ public class ImageGenerationService {
             }
             return insertInitialPortraitRow(imageId, characterId, job,
                     seed, effectiveSteps, effectiveCfg)
-                .chain(ignored -> queueManager.submitWithId(imageId, null, characterId, workflow)
+                .chain(ignored -> queueManager.submitWithId(imageId, null, characterId, workflow,
+                        promptId -> persistPortraitPromptId(imageId, promptId))
                     .invoke(jobId -> log.info("Submitted ComfyUI job {} for auto portrait {}", jobId, imageId))
                     .replaceWithVoid()
                     .onFailure().invoke(err -> {
@@ -446,19 +447,101 @@ public class ImageGenerationService {
             .invoke(ignored -> log.info("Queued auto portrait {} for character {}", imageId, characterId));
     }
 
-    private void markInitialPortraitFailed(String imageId, String reason) {
+    /**
+     * Persist the ComfyUI prompt id on the portrait row's metadata the moment
+     * /prompt accepts the job. This is the key that lets
+     * {@link #reconcileStalePortraits()} re-adopt the in-flight render after a
+     * backend restart. Fire-and-forget: a failed persist degrades to a row the
+     * reconcile pass cannot adopt, never to a failed character save.
+     */
+    private void persistPortraitPromptId(String imageId, String promptId) {
+        String updateQuery = """
+            UPDATE generated_image
+            SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.promptId', ?)
+            WHERE imageId = ?
+            """;
+        pool.preparedQuery(updateQuery)
+            .execute(Tuple.tuple()
+                .addValue(promptId).addValue(imageId))
+            .subscribe().with(
+                ignored -> log.info("Persisted ComfyUI promptId {} for auto portrait {}", promptId, imageId),
+                err -> log.warn("Failed to persist ComfyUI promptId for auto portrait {}: {}", imageId, err.getMessage()));
+    }
+
+    private Uni<Void> markInitialPortraitFailed(String imageId, String reason) {
         String updateQuery = """
             UPDATE generated_image
             SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'failed', '$.failReason', ?)
             WHERE imageId = ?
             """;
-        pool.preparedQuery(updateQuery)
+        return pool.preparedQuery(updateQuery)
             .execute(Tuple.tuple()
                 .addValue(reason != null ? reason : "queue rejection")
                 .addValue(imageId))
-            .subscribe().with(
-                ignored -> log.info("Marked auto portrait {} as failed after submit rejection", imageId),
-                err -> log.error("Failed to mark auto portrait {} as failed: {}", imageId, err.getMessage()));
+            .replaceWithVoid()
+            .invoke(ignored -> log.info("Marked auto portrait {} as failed: {}", imageId, reason))
+            .onFailure().invoke(err -> log.error("Failed to mark auto portrait {} as failed: {}", imageId, err.getMessage()));
+    }
+
+    /**
+     * Startup reconciliation of portrait rows a previous process left
+     * `pending`: a row whose metadata records a ComfyUI prompt id is
+     * re-adopted by the queue manager, so the sweep completes it from
+     * ComfyUI's /history (ComfyUI itself keeps running across backend
+     * restarts). A row with no prompt id was lost between the row insert and
+     * the /prompt callback and is failed with an explicit reason instead of
+     * sitting `pending` forever.
+     */
+    public Uni<Void> reconcileStalePortraits() {
+        if (!config.isComfyuiEnabled()) {
+            return Uni.createFrom().voidItem();
+        }
+        String query = """
+            SELECT imageId, characterId, metadata FROM generated_image
+            WHERE filePath LIKE 'pending/%'
+            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.status')), 'pending')
+                NOT IN ('complete', 'failed')
+            """;
+        return pool.preparedQuery(query)
+            .execute(Tuple.tuple())
+            .chain(rows -> {
+                if (rows.size() == 0) {
+                    return Uni.createFrom().<Void>voidItem();
+                }
+                log.info("Reconciling {} stale pending portrait row(s) after restart", rows.size());
+                List<Uni<Void>> updates = new ArrayList<>();
+                for (Row row : rows) {
+                    String imageId = row.getString("imageId");
+                    String characterId = row.getString("characterId");
+                    JsonObject metadata = ServiceHelper.safeGetJsonObject(row, "metadata");
+                    String promptId = metadata != null ? metadata.getString("promptId") : null;
+                    try {
+                        if (promptId != null && !promptId.isBlank()) {
+                            queueManager.adoptInFlightJob(imageId, promptId, null, characterId);
+                            log.info("Re-adopted in-flight auto portrait {} (prompt {})", imageId, promptId);
+                        } else {
+                            log.info("Marking stale auto portrait {} failed (no prompt id recorded)", imageId);
+                            // Collected and chained below — NOT fire-and-forget:
+                            // a swallowed subscribe here would leave the row
+                            // pending with no trace (observed in the 15:01
+                            // startup, where four mark-failed subscribes
+                            // completed silently without logging anything).
+                            updates.add(markInitialPortraitFailed(imageId,
+                                "lost in backend restart: ComfyUI prompt id was never recorded"));
+                        }
+                    } catch (RuntimeException e) {
+                        log.warn("Stale portrait reconciliation skipped row {}: {}", imageId, e.getMessage());
+                    }
+                }
+                // Sequential so the reactive pool is not flooded and every
+                // update's success/failure is visible on the returned Uni.
+                return updates.stream()
+                    .reduce(Uni.createFrom().<Void>voidItem(),
+                        (acc, update) -> acc.chain(ignored -> update),
+                        (a, b) -> a);
+            })
+            .onFailure().invoke(err ->
+                log.error("Stale portrait reconciliation failed: {}", err.getMessage()));
     }
 
     /** Upload reference images sequentially; returns the ComfyUI file names in order. */

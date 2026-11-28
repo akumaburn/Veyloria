@@ -318,6 +318,14 @@ export interface Character {
   description: string;
   personality?: string;
   avatar?: string;
+  /**
+   * Auto-queued initial portrait status, from the character's newest
+   * autoPortrait image row: "none" | "queued" | "complete" | "failed".
+   * Absent (null/undefined) on characters the backend did not enrich.
+   */
+  portraitStatus?: 'none' | 'queued' | 'complete' | 'failed' | null;
+  /** Failure reason when portraitStatus is "failed". */
+  portraitError?: string | null;
   greeting?: string;
   systemPrompt: string;
   temperature: number;

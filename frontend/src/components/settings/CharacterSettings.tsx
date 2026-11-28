@@ -42,6 +42,7 @@ export const CharacterSettings = () => {
     isLoading,
     error,
     fetchCharacters,
+    refreshCharacters,
     createCharacter,
     updateCharacter,
     deleteCharacter,
@@ -64,6 +65,21 @@ export const CharacterSettings = () => {
   useEffect(() => {
     fetchCharacters();
   }, [fetchCharacters]);
+
+  // Portrait rows flip pending → complete/failed on the backend a few seconds
+  // after a character is created, and the avatar lands with them. While any
+  // listed character has a queued portrait, silently refresh the list on an
+  // interval so the card's status (and the finished avatar) update without a
+  // reload — refreshCharacters skips the loading state, so the grid never
+  // flickers.
+  const hasQueuedPortrait = characters.some((c) => c.portraitStatus === 'queued');
+  useEffect(() => {
+    if (!hasQueuedPortrait) return;
+    const interval = setInterval(() => {
+      refreshCharacters(selectedFilter);
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [hasQueuedPortrait, selectedFilter, refreshCharacters]);
 
   const { data: alignmentData } = useQuery<AlignmentSummaryData>(
     CHARACTER_ALIGNMENT_SUMMARY_QUERY,
@@ -339,6 +355,23 @@ export const CharacterSettings = () => {
                       alt={character.name}
                       className="h-12 w-12 shrink-0 rounded-xl object-cover shadow-lg"
                     />
+                  ) : character.portraitStatus === 'queued' ? (
+                    <div
+                      title="Portrait is being generated"
+                      className={cn(
+                        'flex h-12 w-12 shrink-0 animate-pulse items-center justify-center rounded-xl',
+                        'from-primary/50 to-secondary bg-gradient-to-br shadow-lg',
+                      )}
+                    >
+                      <Loader2 size={20} className="text-primary-foreground animate-spin" />
+                    </div>
+                  ) : character.portraitStatus === 'failed' ? (
+                    <div
+                      title={character.portraitError || 'Portrait generation failed'}
+                      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-destructive/20 shadow-lg"
+                    >
+                      <AlertCircle size={20} className="text-destructive" />
+                    </div>
                   ) : (
                     <div
                       className={cn(
@@ -359,6 +392,27 @@ export const CharacterSettings = () => {
                         </span>
                       )}
                     </div>
+                    {character.avatar && character.portraitStatus === 'queued' && (
+                      <p className="text-primary mt-1 flex items-center gap-1 text-xs">
+                        <Loader2 size={12} className="animate-spin" />
+                        Regenerating portrait…
+                      </p>
+                    )}
+                    {!character.avatar && character.portraitStatus === 'queued' && (
+                      <p className="text-primary mt-1 flex items-center gap-1 text-xs">
+                        <Loader2 size={12} className="animate-spin" />
+                        Generating portrait…
+                      </p>
+                    )}
+                    {!character.avatar && character.portraitStatus === 'failed' && (
+                      <p
+                        title={character.portraitError || undefined}
+                        className="text-destructive mt-1 flex items-center gap-1 text-xs"
+                      >
+                        <AlertCircle size={12} />
+                        Portrait failed
+                      </p>
+                    )}
                     <p className="text-muted-foreground mt-1 line-clamp-2 text-sm">
                       {character.description || 'No description'}
                     </p>

@@ -16,8 +16,6 @@ import io.vertx.core.json.JsonObject;
 import io.vertx.mutiny.sqlclient.Pool;
 import io.vertx.mutiny.sqlclient.Row;
 import io.vertx.mutiny.sqlclient.Tuple;
-import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.LocalDateTime;
@@ -58,16 +56,10 @@ public class ImageResolver {
     ComfyUIQueueManager queueManager;
 
     @Inject
-    com.eonmux.chatllm.comfyui.ComfyUIClient comfyuiClient;
-
-    @Inject
     ComfyUIWorkflowBuilder workflowBuilder;
 
     @Inject
     com.eonmux.chatllm.services.ImageGenerationService imageGenerationService;
-
-    @Inject
-    com.eonmux.chatllm.services.SheetRefService sheetRefService;
 
     @Inject
     AppConfig config;
@@ -75,121 +67,12 @@ public class ImageResolver {
     @Inject
     com.eonmux.chatllm.utils.ServiceHelper serviceHelper;
 
-    // Held so @PreDestroy can unregister it. Quarkus dev-mode live reload
-    // re-creates this bean while the Vert.x event bus persists, so without
-    // deregistration every reload stacks another consumer on
-    // comfyui.job.complete and one completion event N-fires the whole
-    // completion path (row update, sheet-crop derivation).
-    private io.vertx.core.eventbus.MessageConsumer<JsonObject> completionConsumer;
-    private io.vertx.core.eventbus.MessageConsumer<JsonObject> failureConsumer;
-
     /**
      * Verify the caller owns or actively participates in the conversation
      * before reading/creating/cancelling image-generation rows.
      */
     private io.smallrye.mutiny.Uni<Boolean> verifyConversationAccess(String conversationId, String userId) {
         return serviceHelper.verifyConversationAccess(conversationId, userId);
-    }
-
-    @PostConstruct
-    public void init() {
-        // A queuePrompt rejection (peer 400, missing node, client down) is
-        // handled inside the queue manager and never reaches the submit Uni,
-        // so without this consumer the row the resolver inserted `pending`
-        // would stay `pending` forever.
-        failureConsumer = vertx.eventBus().<JsonObject>consumer("comfyui.job.failed", message -> {
-            JsonObject body = message.body();
-            String imageId = body.getString("jobId");
-            String reason = body.getString("reason");
-            if (imageId == null) return;
-            String updateQuery = "UPDATE generated_image SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'failed', '$.failReason', ?) WHERE imageId = ?";
-            mysqlPool.preparedQuery(updateQuery)
-                .execute(Tuple.of(reason != null ? reason : "queue failure", imageId))
-                .subscribe().with(
-                    ignored -> log.info("Marked image {} as failed after queue rejection", imageId),
-                    err -> log.error("Failed to mark image {} as failed: {}", imageId, err.getMessage()));
-        });
-        completionConsumer = vertx.eventBus().<JsonObject>consumer("comfyui.job.complete", message -> {
-            JsonObject body = message.body();
-            String imageId = body.getString("jobId");
-            String conversationId = body.getString("conversationId");
-            String resultUrl = body.getString("resultUrl");
-            Long usedSeed = body.getLong("seed");
-
-            String updateQuery = "UPDATE generated_image SET filePath = ?, seed = COALESCE(?, seed), metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'complete') WHERE imageId = ?";
-            mysqlPool.preparedQuery(updateQuery)
-                .execute(Tuple.of(resultUrl, usedSeed, imageId))
-                .subscribe().with(
-                    result -> {
-                        String selectQuery = "SELECT imageId, conversationId, characterId, prompt, negativePrompt, width, height, seed, filePath, thumbnailPath, sceneContext, createdAt FROM generated_image WHERE imageId = ?";
-                        mysqlPool.preparedQuery(selectQuery)
-                            .execute(Tuple.of(imageId))
-                            .subscribe().with(
-                                rows -> {
-                                    if (rows.size() > 0) {
-                                        var row = rows.iterator().next();
-                                        // Conversation-less rows (auto-queued initial portraits) have
-                                        // no topic to publish on; the avatar update and sheet-crop
-                                        // derivation below still run for them.
-                                        String rowConversationId = row.getString("conversationId");
-                                        JsonObject event = new JsonObject()
-                                            .put("imageId", row.getString("imageId"))
-                                            .put("conversationId", rowConversationId)
-                                            .put("characterId", row.getString("characterId"))
-                                            .put("prompt", row.getString("prompt"))
-                                            .put("negativePrompt", row.getString("negativePrompt"))
-                                            .put("filePath", row.getString("filePath"))
-                                            .put("thumbnailPath", row.getString("thumbnailPath"))
-                                            .put("width", row.getInteger("width"))
-                                            .put("height", row.getInteger("height"))
-                                            .put("seed", row.getLong("seed"))
-                                            .put("sceneContext", row.getString("sceneContext"))
-                                            .put("createdAt", row.getLocalDateTime("createdAt") != null ? Time4JHelper.localDateTimeToString(row.getLocalDateTime("createdAt")) : null);
-                                        if (rowConversationId != null) {
-                                            vertx.eventBus().publish(RoleplayEventAddresses.IMAGE_GENERATED + rowConversationId, event);
-                                        }
-
-                                        // A finished 1024x1024 character sheet is the input of the
-                                        // D2 asset pipeline: derive the eight reference crops and
-                                        // replace the character's active image references.
-                                        Integer w = row.getInteger("width");
-                                        Integer h = row.getInteger("height");
-                                        String refCharacterId = row.getString("characterId");
-                                        if (w != null && h != null && w == 1024 && h == 1024
-                                            && refCharacterId != null && !refCharacterId.isEmpty()) {
-                                            // The finished sheet is the character's face: point the
-                                            // avatar at it so every avatar surface (message list,
-                                            // participant list, character card) picks it up for free.
-                                            String avatarQuery = "UPDATE `character` SET avatar = ? WHERE characterUUID = ?";
-                                            mysqlPool.preparedQuery(avatarQuery)
-                                                .execute(Tuple.of(resultUrl, refCharacterId))
-                                                .subscribe().with(
-                                                    ignored -> log.info("Set character {} avatar from image {}", refCharacterId, imageId),
-                                                    err -> log.warn("Failed to set avatar for character {}: {}", refCharacterId, err.getMessage()));
-                                            sheetRefService.deriveReferences(refCharacterId, resultUrl)
-                                                .subscribe().with(
-                                                    paths -> log.info("Derived {} sheet reference crops for character {} from image {}",
-                                                        paths.size(), refCharacterId, imageId),
-                                                    err -> log.error("Failed to derive sheet references for character {} from image {}: {}",
-                                                        refCharacterId, imageId, err.getMessage()));
-                                        }
-                                    }
-                                },
-                                err -> log.warn("Failed to fetch generated image {} after completion: {}", imageId, err.getMessage()));
-                    },
-                    err -> log.warn("Failed to update generated image {} on completion: {}", imageId, err.getMessage())
-                );
-        });
-    }
-
-    @PreDestroy
-    public void destroy() {
-        if (completionConsumer != null) {
-            completionConsumer.unregister();
-        }
-        if (failureConsumer != null) {
-            failureConsumer.unregister();
-        }
     }
 
     /**
@@ -656,9 +539,9 @@ public class ImageResolver {
                 vertx.eventBus().publish(RoleplayEventAddresses.IMAGE_PROGRESS + conversationId, eventData);
 
                 // Submit to ComfyUI when enabled. Use the DB imageId as the job
-                // correlation ID so the comfyui.job.complete consumer (which
-                // reads body.getString("jobId") and UPDATEs WHERE imageId = ?)
-                // matches the correct row.
+                // correlation ID so the queue manager's completion persistence
+                // (UPDATE generated_image ... WHERE imageId = ?) matches the
+                // correct row.
                 if (config.isComfyuiEnabled()) {
                     try {
                         queueManager.submitWithId(imageId, conversationId, characterId, workflow)

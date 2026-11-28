@@ -40,11 +40,16 @@ public class ComfyUIClient {
         this.vertx = vertx;
         this.config = config;
         this.baseUrl = "http://" + config.getComfyuiHost() + ":" + config.getComfyuiPort();
+        // Vert.x 4 idle-timeout unit is MILLISECONDS. 300ms was closing
+        // pooled connections between every poll pair, forcing a fresh
+        // TCP+TLS-less handshake each cycle and churning the peer's
+        // accept queue; 30s is the practical keep-alive ceiling for a
+        // peer that idles between renders.
         this.client = WebClient.create(vertx, new WebClientOptions()
             .setDefaultHost(config.getComfyuiHost())
             .setDefaultPort(config.getComfyuiPort())
             .setConnectTimeout(10000)
-            .setIdleTimeout(300));
+            .setIdleTimeout(30000));
     }
 
     // Default constructor for CDI proxying.
@@ -76,11 +81,19 @@ public class ComfyUIClient {
     public Uni<JsonObject> getProgress(String promptId) {
         // Same deadlock class as queuePrompt: a hung poll stalls the
         // recursive poll chain and the iteration cap never advances.
+        // A 404 means ComfyUI has no record of the prompt (evicted, or the
+        // id was never accepted) — it will never appear, so surface it as a
+        // failure. The sweep's consecutive-error threshold then fails the
+        // job in seconds with a clear reason instead of polling an empty
+        // entry until the 10-minute iteration cap.
         return capTimeout(client.get("/history/" + promptId).send(), 30)
             .map(response -> {
                 if (response.statusCode() == 200) {
                     JsonObject history = response.bodyAsJsonObject();
                     return history.getJsonObject(promptId, new JsonObject());
+                }
+                if (response.statusCode() == 404) {
+                    throw new RuntimeException("ComfyUI history has no prompt " + promptId + " (evicted or unknown)");
                 }
                 return new JsonObject();
             });
