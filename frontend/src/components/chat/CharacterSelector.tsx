@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { Bot, Search, X, Check, Info, Star, Sparkles, Users } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { displayAvatar } from '@/lib/avatar';
 import { useCharacters } from '@/hooks/useGraphQL';
 import type { Character } from '@/graphql/types';
 
@@ -220,9 +221,9 @@ export const CharacterSelector = ({
                 )}
               >
                 <div className="flex items-start gap-3">
-                  {character.avatar ? (
+                  {displayAvatar(character.avatar) ? (
                     <img
-                      src={character.avatar}
+                      src={displayAvatar(character.avatar)}
                       alt={character.name}
                       className={cn(
                         'h-12 w-12 rounded-xl object-cover shadow-md',

@@ -4,6 +4,7 @@ import { Textarea } from '@/components/ui/Textarea';
 import { Button } from '@/components/ui/Button';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { cn } from '@/lib/utils';
+import { displayAvatar, isServerGeneratedAvatar } from '@/lib/avatar';
 import {
   BarChart3,
   BookOpen,
@@ -289,7 +290,8 @@ export default function CharacterForm({
     if (!formData.systemPrompt.trim())
       nextErrors.systemPrompt = 'Describe how this character should behave.';
     const avatar = form.elements.namedItem('avatar') as HTMLInputElement;
-    if (formData.avatar && !avatar.validity.valid)
+    // The server-generated marker is not a user URL; it is stored as-is.
+    if (formData.avatar && !isServerGeneratedAvatar(formData.avatar) && !avatar.validity.valid)
       nextErrors.avatar = 'Enter a complete image URL, such as https://example.com/avatar.png.';
     if (
       formData.maxTokens !== -1 &&
@@ -465,10 +467,10 @@ export default function CharacterForm({
                 </div>
                 <div className="flex flex-wrap items-start gap-4">
                   <div className="relative shrink-0">
-                    {formData.avatar ? (
+                    {displayAvatar(formData.avatar) ? (
                       <>
                         <img
-                          src={formData.avatar}
+                          src={displayAvatar(formData.avatar)}
                           alt="Character avatar preview"
                           className="border-border h-20 w-20 rounded-xl border object-cover"
                         />
@@ -481,6 +483,16 @@ export default function CharacterForm({
                           <X size={14} />
                         </button>
                       </>
+                    ) : isServerGeneratedAvatar(formData.avatar) ? (
+                      <div
+                        title="Portrait generated on the server"
+                        className="border-input bg-muted/50 text-muted-foreground flex h-20 w-20 flex-col items-center justify-center gap-1.5 rounded-xl border"
+                      >
+                        <Sparkles size={22} aria-hidden />
+                        <span className="px-1 text-center text-[10px] font-medium leading-tight">
+                          Generated on server
+                        </span>
+                      </div>
                     ) : portraitStatus === 'queued' ? (
                       <div
                         role="status"
@@ -508,16 +520,32 @@ export default function CharacterForm({
                       error={errors.name}
                       placeholder="e.g., Helpful Assistant"
                     />
-                    <Input
-                      label="Avatar URL"
-                      name="avatar"
-                      type="url"
-                      value={formData.avatar ?? ''}
-                      onChange={(event) => update('avatar', event.target.value)}
-                      error={errors.avatar}
-                      placeholder="https://example.com/avatar.png"
-                      helperText="A complete URL for the character’s image."
-                    />
+                    {isServerGeneratedAvatar(formData.avatar) ? (
+                      // The pipeline-rendered face is stored as a marker, not a
+                      // URL: there is no link for the user to read or edit here.
+                      // A re-render happens from the character card's portrait menu.
+                      <div>
+                        <label className="mb-1.5 block text-sm font-medium text-foreground">Avatar</label>
+                        <div className="border-input bg-muted text-muted-foreground flex h-11 items-center gap-2 rounded-lg border px-3 text-sm">
+                          <Sparkles size={14} aria-hidden />
+                          Generated on server
+                        </div>
+                        <p className="text-muted-foreground mt-1.5 text-xs">
+                          This portrait was rendered by the image pipeline.
+                        </p>
+                      </div>
+                    ) : (
+                      <Input
+                        label="Avatar URL"
+                        name="avatar"
+                        type="url"
+                        value={formData.avatar ?? ''}
+                        onChange={(event) => update('avatar', event.target.value)}
+                        error={errors.avatar}
+                        placeholder="https://example.com/avatar.png"
+                        helperText="A complete URL for the character’s image."
+                      />
+                    )}
                   </div>
                 </div>
                 <Textarea
@@ -938,9 +966,9 @@ export default function CharacterForm({
       <aside className="space-y-4 xl:sticky xl:top-4">
         <div className="border-border bg-card space-y-4 rounded-xl border p-4">
           <div className="flex items-start gap-3">
-            {formData.avatar ? (
+            {displayAvatar(formData.avatar) ? (
               <img
-                src={formData.avatar}
+                src={displayAvatar(formData.avatar)}
                 alt=""
                 className="border-border h-14 w-14 rounded-xl border object-cover"
               />

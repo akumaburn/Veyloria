@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useCharacterStore } from '@/stores/characterStore';
 import { cn } from '@/lib/utils';
+import { displayAvatar } from '@/lib/avatar';
 import type { Character } from '@/graphql/types';
 import CharacterForm, {
   type CharacterFormData,
@@ -386,9 +387,9 @@ export const CharacterSettings = () => {
                 />
 
                 <div className="flex items-start gap-3">
-                  {character.avatar ? (
+                  {displayAvatar(character.avatar) ? (
                     <img
-                      src={character.avatar}
+                      src={displayAvatar(character.avatar)}
                       alt={character.name}
                       className="h-12 w-12 shrink-0 rounded-xl object-cover shadow-lg"
                     />

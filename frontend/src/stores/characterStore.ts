@@ -33,6 +33,22 @@ import {
   handleStoreError,
 } from '@/lib/storeHelpers';
 
+/**
+ * The exact keys the GraphQL `UpdateCharacterInput` accepts (mirrors
+ * backend UpdateCharacterInput.java). Callers pass Partial<Character>, which
+ * also carries id/ownerId/alignment/relationships and other read-only fields
+ * the mutation rejects.
+ */
+const UPDATE_CHARACTER_INPUT_FIELDS = new Set([
+  'name', 'description', 'systemPrompt', 'greeting', 'personality', 'appearance',
+  'gender', 'pronouns', 'ageYears', 'height', 'build', 'hair', 'eyes',
+  'nationality', 'strength', 'dexterity', 'constitution', 'intelligence',
+  'wisdom', 'charisma', 'likes', 'dislikes', 'backstory', 'goals', 'examples',
+  'avatar', 'temperature', 'maxTokens', 'topP', 'topK', 'repeatPenalty',
+  'isPublic', 'tags', 'category', 'photoAlbum', 'chatBackgroundImage',
+  'initialAffinityToUser', 'initialAffinityFromUser',
+]);
+
 interface CharacterState {
   characters: Character[];
   userCharacters: Character[];
@@ -231,10 +247,18 @@ export const useCharacterStore = create<CharacterState>()(
             findAndUpdate(state.characters, id, updates);
           });
 
+          // The store takes a Partial<Character> for convenience, but the
+          // Character type also carries alignment fields (lawfulness/goodness/
+          // alignment) that the GraphQL UpdateCharacterInput does not define;
+          // sending them fails validation. Alignment changes go through
+          // setCharacterAlignment, so strip everything the input rejects.
+          const input = Object.fromEntries(
+            Object.entries(updates).filter(([key]) => UPDATE_CHARACTER_INPUT_FIELDS.has(key)),
+          );
           try {
             const { data } = await apolloClient.mutate({
               mutation: UPDATE_CHARACTER_MUTATION,
-              variables: { id, input: updates },
+              variables: { id, input },
             });
 
             set((state) => {

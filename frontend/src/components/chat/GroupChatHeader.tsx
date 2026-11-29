@@ -15,6 +15,7 @@ import {
   Globe,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { displayAvatar } from '@/lib/avatar';
 import { SwitchTrack } from '@/components/ui/SwitchTrack';
 import type { Character } from '@/graphql/types';
 import { useCharacterCardStore } from '@/stores/characterCardStore';
@@ -148,8 +149,8 @@ export const GroupChatHeader = ({
                   className="relative h-7 w-7 overflow-hidden rounded-full border-2 border-background shadow-md sm:h-8 sm:w-8"
                   style={{ zIndex: 3 - i }}
                 >
-                  {p.character?.avatar ? (
-                    <img src={p.character.avatar} alt="" className="h-full w-full object-cover" />
+                  {displayAvatar(p.character?.avatar) ? (
+                    <img src={displayAvatar(p.character?.avatar)} alt="" className="h-full w-full object-cover" />
                   ) : (
                     <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-secondary to-secondary-hover">
                       <Bot size={14} className="text-secondary-foreground" />
@@ -375,7 +376,7 @@ export const GroupChatHeader = ({
           'hidden items-center gap-2 px-4 py-2 md:flex',
           'border-t border-border/30 bg-primary/5'
         )}>
-          {currentSpeaker.avatar ? (
+          {displayAvatar(currentSpeaker.avatar) ? (
             <button
               type="button"
               onClick={() => openCharacterCard(currentSpeaker.id, conversationId)}
@@ -384,7 +385,7 @@ export const GroupChatHeader = ({
               title={`Open ${currentSpeaker.name}'s character card`}
             >
               <img
-                src={currentSpeaker.avatar}
+                src={displayAvatar(currentSpeaker.avatar)}
                 alt={currentSpeaker.name}
                 className="h-6 w-6 rounded-full object-cover"
               />
@@ -454,9 +455,9 @@ export const GroupChatHeader = ({
                   !p.isActive && 'opacity-50'
                 )}
               >
-                {p.character?.avatar ? (
+                {displayAvatar(p.character?.avatar) ? (
                   <img
-                    src={p.character.avatar}
+                    src={displayAvatar(p.character.avatar)}
                     alt=""
                     className="h-8 w-8 shrink-0 rounded-lg object-cover"
                   />

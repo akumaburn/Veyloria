@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { Bot, Search, X, Check, Users, Shuffle, RotateCcw, Scale, Play } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { displayAvatar } from '@/lib/avatar';
 import { toast } from 'react-hot-toast';
 import { useCharacters, useCharacterGroups } from '@/hooks';
 import { RosterPicker } from '@/components/characters/RosterPicker';
@@ -334,8 +335,8 @@ export const GroupConversationCreator = ({
                       turnMode === 'WEIGHTED' ? 'p-3' : 'px-3 py-1.5'
                     )}
                   >
-                    {char.avatar ? (
-                      <img src={char.avatar} alt={char.name} className="h-6 w-6 rounded-full object-cover" />
+                    {displayAvatar(char.avatar) ? (
+                      <img src={displayAvatar(char.avatar)} alt={char.name} className="h-6 w-6 rounded-full object-cover" />
                     ) : (
                       <div className="flex h-6 w-6 items-center justify-center rounded-full bg-secondary">
                         <Bot size={12} className="text-secondary-foreground" />
@@ -423,9 +424,9 @@ export const GroupConversationCreator = ({
                     )}
                   >
                     <div className="flex items-center gap-3">
-                      {character.avatar ? (
+                      {displayAvatar(character.avatar) ? (
                         <img
-                          src={character.avatar}
+                          src={displayAvatar(character.avatar)}
                           alt={character.name}
                           className="h-10 w-10 rounded-xl object-cover shadow-md"
                         />

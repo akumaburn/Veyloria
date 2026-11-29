@@ -7,6 +7,7 @@ import { Textarea } from '@/components/ui/Textarea';
 import { Modal } from '@/components/ui/Modal';
 import { useActiveScene, useChangeScene, useSceneChanged } from '@/hooks/useRoleplay';
 import { cn } from '@/lib/utils';
+import { displayAvatar } from '@/lib/avatar';
 import type { Character } from '@/graphql/types';
 import { useCharacterCardStore } from '@/stores/characterCardStore';
 
@@ -113,9 +114,9 @@ export default function SceneIndicator({ conversationId, className }: SceneIndic
                   aria-label={`Open ${char.name}'s character card`}
                   className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border-2 border-card bg-muted text-[10px] font-bold uppercase text-muted-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:h-6 sm:w-6"
                 >
-                  {char.avatar ? (
+                  {displayAvatar(char.avatar) ? (
                     <img
-                      src={char.avatar}
+                      src={displayAvatar(char.avatar)}
                       alt={char.name}
                       className="h-full w-full rounded-full object-cover"
                     />

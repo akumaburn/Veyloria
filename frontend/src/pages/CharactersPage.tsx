@@ -23,6 +23,7 @@ import { EmptyState } from '../components/ui/EmptyStates';
 import { Modal } from '../components/ui/Modal';
 import { toast } from 'react-hot-toast';
 import { cn } from '@/lib/utils';
+import { displayAvatar } from '@/lib/avatar';
 import { useCharacterStore } from '@/stores/characterStore';
 import {
   Plus,
@@ -606,9 +607,9 @@ const CharactersPage: React.FC = () => {
                               onClick={() => handleEdit(member)}
                               className="flex min-w-0 flex-1 items-center gap-2 self-stretch text-left"
                             >
-                              {member.avatar ? (
+                              {displayAvatar(member.avatar) ? (
                                 <img
-                                  src={member.avatar}
+                                  src={displayAvatar(member.avatar)}
                                   alt=""
                                   className="h-7 w-7 shrink-0 rounded-md object-cover"
                                 />
@@ -685,9 +686,9 @@ const CharactersPage: React.FC = () => {
                 >
                   <div className="mb-3 flex items-start justify-between sm:mb-4">
                     <div className="flex min-w-0 items-start gap-3">
-                      {character.avatar ? (
+                      {displayAvatar(character.avatar) ? (
                         <img
-                          src={character.avatar}
+                          src={displayAvatar(character.avatar)}
                           alt={character.name}
                           className="h-11 w-11 flex-shrink-0 rounded-xl object-cover shadow-md"
                         />

@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { PanelToolbarContext } from '@/components/layout/PanelToolbarContext';
 import { cn } from '@/lib/utils';
+import { displayAvatar } from '@/lib/avatar';
 import type { LucideIcon } from 'lucide-react';
 import {
   Globe,
@@ -418,8 +419,8 @@ function InventoryCardBody({
   return (
     <div className="rounded-lg border border-border/50 bg-card/50 p-3">
       <div className="mb-2 flex items-center gap-2">
-        {characterId && (avatar ? (
-          <img src={avatar} alt="" className="h-5 w-5 rounded-full object-cover" />
+        {characterId && (displayAvatar(avatar) ? (
+          <img src={displayAvatar(avatar)} alt="" className="h-5 w-5 rounded-full object-cover" />
         ) : (
           <span aria-hidden="true" className="flex h-5 w-5 items-center justify-center rounded-full bg-muted text-[10px] font-bold uppercase text-muted-foreground">
             {name.charAt(0)}

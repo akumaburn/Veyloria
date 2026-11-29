@@ -26,6 +26,7 @@ import { InviteNotificationBadge } from './InviteNotifications';
 import SceneIndicator from '@/components/roleplay/SceneIndicator';
 import { useAchievementUnlocked } from '@/hooks/useRoleplay';
 import { cn } from '@/lib/utils';
+import { displayAvatar } from '@/lib/avatar';
 import { useSendMessage, useSendGroupMessage, useSendTypingIndicator, useSwitchCharacter, useStopGeneration, useConversationParticipants } from '@/hooks/useGraphQL';
 import { useConversationStore } from '@/stores/conversationStore';
 import { useAuthStore } from '@/stores/authStore';
@@ -675,7 +676,7 @@ export const ChatInterface = ({ className }: ChatInterfaceProps) => {
     <button type="button" onClick={() => { setShowCharacterSelector(open => !open); setShowConversationSettings(false); }}
       className={cn('flex h-10 min-w-10 items-center justify-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground', showCharacterSelector && 'bg-accent text-foreground')}
       aria-label="Select character" title={selectedCharacter ? `Character: ${selectedCharacter.name}` : 'Select character'} aria-expanded={showCharacterSelector}>
-      {selectedCharacter?.avatar ? <img src={selectedCharacter.avatar} alt="" className="h-5 w-5 rounded object-cover" /> : <Bot size={18} />}
+      {displayAvatar(selectedCharacter?.avatar) ? <img src={displayAvatar(selectedCharacter?.avatar)} alt="" className="h-5 w-5 rounded object-cover" /> : <Bot size={18} />}
       <span className="hidden max-w-28 truncate xl:inline">{selectedCharacter?.name || 'Character'}</span>
     </button>
     <ChatOptionsMenu conversationId={conversationId} participantCount={isMultiUser ? userParticipants.length : undefined}

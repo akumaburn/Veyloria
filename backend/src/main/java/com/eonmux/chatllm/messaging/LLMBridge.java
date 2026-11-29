@@ -1970,11 +1970,16 @@ public class LLMBridge {
     }
 
     private static JsonObject characterToJson(com.eonmux.chatllm.models.Character ch) {
+        // The server-generated avatar marker is not a URL; keep it out of the
+        // LLM-facing character JSON.
+        String avatar = com.eonmux.chatllm.comfyui.ComfyUIQueueManager.GENERATED_AVATAR.equals(ch.getAvatar())
+                ? null
+                : ch.getAvatar();
         return new JsonObject()
                 .put("id", ch.getId().toString())
                 .put("name", ch.getName())
                 .put("systemPrompt", ch.getSystemPrompt())
-                .put("avatar", ch.getAvatar());
+                .put("avatar", avatar);
     }
 
     private Uni<Void> triggerNextCharacter(String conversationId, JsonObject nextCharacter, String userId) {

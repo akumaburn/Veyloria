@@ -8,6 +8,7 @@ import type { Character, CharacterStat } from '@/graphql/types';
 import { useCharacterCardStore } from '@/stores/characterCardStore';
 import { CharacterPortrait } from './CharacterPortrait';
 import { cn } from '@/lib/utils';
+import { displayAvatar } from '@/lib/avatar';
 
 /** One labeled paragraph. Empty fields are dropped by the caller. */
 function Detail({ label, value }: { label: string; value?: string | null }) {
@@ -229,9 +230,9 @@ function CharacterCardBody({
         onPortraitComplete={onPortraitComplete}
       />
       <div className="flex items-center gap-3 sm:gap-4">
-        {character.avatar ? (
+        {displayAvatar(character.avatar) ? (
           <img
-            src={character.avatar}
+            src={displayAvatar(character.avatar)}
             alt={character.name}
             className="h-16 w-16 shrink-0 rounded-2xl object-cover shadow-lg sm:h-20 sm:w-20"
           />

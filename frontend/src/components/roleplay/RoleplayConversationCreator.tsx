@@ -11,6 +11,7 @@ import { RosterPicker } from '@/components/characters/RosterPicker';
 import { useCreateRoleplayConversation, useStoryTemplates } from '@/hooks/useRoleplay';
 import { useCharacters, useCharacterGroups } from '@/hooks';
 import { cn } from '@/lib/utils';
+import { displayAvatar } from '@/lib/avatar';
 import type { Character, StoryTemplate, TurnMode } from '@/graphql/types';
 
 interface RoleplayConversationCreatorProps {
@@ -352,9 +353,9 @@ export default function RoleplayConversationCreator({
                       )}
                     >
                       <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-muted text-xs font-bold uppercase">
-                        {char.avatar ? (
+                        {displayAvatar(char.avatar) ? (
                           <img
-                            src={char.avatar}
+                            src={displayAvatar(char.avatar)}
                             alt=""
                             className="h-8 w-8 rounded-full object-cover"
                           />

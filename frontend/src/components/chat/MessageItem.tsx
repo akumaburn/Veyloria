@@ -5,6 +5,7 @@ import {
   AlertCircle, Loader2, Download, Maximize2, Clock, Sparkles, X, ChevronDown, ChevronRight, Brain, Zap, Timer
 } from 'lucide-react';
 import { cn, formatDate } from '@/lib/utils';
+import { displayAvatar } from '@/lib/avatar';
 import { fallbackSpeakerSlot, speakerStyle } from '@/lib/speakerColors';
 import { Message } from './MessageList';
 import NarrationBlock from '@/components/roleplay/NarrationBlock';
@@ -482,11 +483,11 @@ export const MessageItem = memo(({
             />
           </div>
         ) : /* Character avatar for group chat messages */
-        !isUser && isGroupChat && message.character?.avatar ? (
+        !isUser && isGroupChat && displayAvatar(message.character?.avatar) ? (
           <div className="relative">
             <img
-              src={message.character.avatar}
-              alt={message.character.name}
+              src={displayAvatar(message.character?.avatar)}
+              alt={message.character?.name}
               className={cn(
                 'h-8 w-8 rounded-xl object-cover shadow-lg sm:h-9 sm:w-9',
                 'transition-transform duration-200 group-hover:scale-105',
