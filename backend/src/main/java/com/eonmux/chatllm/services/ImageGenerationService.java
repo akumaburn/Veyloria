@@ -468,7 +468,15 @@ public class ImageGenerationService {
                     .replaceWithVoid()
                     .onFailure().invoke(err -> {
                         log.error("Failed to submit ComfyUI job for auto portrait {}: {}", imageId, err.getMessage());
-                        markInitialPortraitFailed(imageId, err.getMessage());
+                        // The fail-mark Uni must be subscribed here: .invoke()
+                        // discards its return value, and a never-subscribed
+                        // pool UPDATE executes silently zero times, leaving the
+                        // row `pending` forever (observed: 7 of 12 roster
+                        // portraits stuck after a queue-full rejection).
+                        markInitialPortraitFailed(imageId, err.getMessage())
+                            .subscribe().with(
+                                done -> {},
+                                f -> log.error("Failed to mark auto portrait {} as failed: {}", imageId, f.getMessage()));
                     }));
         });
     }
