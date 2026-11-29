@@ -13,6 +13,7 @@ scripts/
 ├── check-public-tree.py         # Reject hidden directories and private publication paths
 ├── check-docs.py                # Local Markdown file and heading link validation
 ├── review/                      # Isolated browser review, fresh Compose smoke and capability short
+├── reset-database-keep-amir.sh  # Reset DB while preserving the "amir" account
 └── init.sql                     # Docker MySQL charset and application-user grants
 ```
 
@@ -62,6 +63,7 @@ Configuration and cache details are in [voice playback](../docs/voice-playback.m
 | Path | Purpose |
 |------|---------|
 | `backend/scripts/reset-database.sh` | Recreate DB from `schema.sql` (destructive reset only) |
+| `scripts/reset-database-keep-amir.sh` | Rebuild DB from `schema.sql`, preserving the `amir` user row and per-user settings rows, then purge the Redis caches |
 | `scripts/init.sql` | Docker entrypoint init script (loaded by docker-compose mysql service) |
 
 `init.sql` configures charset and grants (DML plus CREATE, ALTER, INDEX and
@@ -118,6 +120,46 @@ the Java/Vitest/Python suites and live GraphQL contract checker above.
 # Stop the backend first (Ctrl-C on quarkusDev, or docker-compose stop backend)
 ./backend/scripts/reset-database.sh
 ```
+
+### Reset the database (preserve the "amir" account)
+
+```bash
+# Stop the backend first, then:
+bash scripts/reset-database-keep-amir.sh
+```
+
+Rebuilds the `chatllm` database from `schema.sql` and restores the `amir` user row
+plus its `user_settings` and `settings` rows, so the account (credentials,
+preferences, admin flag) survives the reset. Every character, conversation,
+message, map, party and progression row is deleted, and the Redis entries the
+backend caches characters and conversations in are purged so the UI does not keep
+showing them.
+
+The target database is resolved the way the backend resolves it —
+`DATABASE_HOST` / `DATABASE_PORT` / `DATABASE_NAME` / `DATABASE_USER` /
+`DATABASE_PASSWORD`, defaulting to `localhost:3306` and `chatllm`. A backend
+started from this repository reads that host database, so the script resets it
+rather than the Compose container. Pass `RESET_MYSQL_MODE=docker` to run MySQL
+inside the Compose container instead (the fully containerised stack).
+
+Useful overrides:
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `PRESERVE_USERNAME` | `amir` | Account to keep |
+| `RESET_MYSQL_MODE` | `host` | `host` or `docker` |
+| `RESET_DB_USER` / `RESET_DB_PASSWORD` | app user | MySQL credentials |
+| `RESET_KEEP_SEEDS` | `true` | Keep schema built-ins (default assistant, story templates, achievements, workflow templates) |
+| `RESET_CHECK_ONLY` | `false` | Report the target and account, change nothing |
+| `RESET_ASSUME_YES` | `false` | Skip the confirmation prompt |
+| `RESET_SKIP_REDIS` | `false` | Leave the Redis cache untouched |
+| `RESET_ALLOW_REMOTE` | `false` | Permit a non-loopback `DATABASE_HOST` |
+
+The script recreates the database in place: it drops every table and view in the
+target database, re-applies `schema.sql`, and therefore needs only the privileges
+of the application user. Restart the backend afterwards so its connection pool and
+startup migrations are rebuilt against the new schema, then reload the browser to
+discard the in-memory Apollo cache.
 
 ## Environment Variables
 
