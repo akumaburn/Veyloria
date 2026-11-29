@@ -15,6 +15,7 @@ import {
   RENAME_CHARACTER_GROUP_MUTATION,
 } from '@/graphql/operations';
 import { useCharacterGeneration } from '@/hooks/useCharacterGeneration';
+import { useLiveAvatar, usePortraitPolling } from '@/hooks/usePortraitRefresh';
 import React, { useState, useEffect } from 'react';
 import { Textarea } from '../components/ui/Textarea';
 import { Button } from '../components/ui/Button';
@@ -67,7 +68,7 @@ const CharactersPage: React.FC = () => {
     characters,
     isLoading,
     fetchCharacters,
-    refreshCharacters,
+    refreshQueuedPortraits,
     createCharacter,
     updateCharacter,
     deleteCharacter,
@@ -96,25 +97,17 @@ const CharactersPage: React.FC = () => {
     fetchCharacters('all', 1, 200);
   }, [fetchCharacters]);
 
-  // Portrait rows flip pending → complete on the backend seconds after a
-  // render starts. While any character has a queued portrait, silently refresh
-  // the list so the editor's avatar box (and the grid) pick up the finished
-  // avatar without a reload — refreshCharacters skips the loading state.
+  // While a portrait renders, re-read those characters so the grid and the
+  // editor's avatar box pick up the finished avatar without a reload.
   const hasQueuedPortrait = characters.some((c) => c.portraitStatus === 'queued');
-  useEffect(() => {
-    if (!hasQueuedPortrait) return;
-    const interval = setInterval(() => {
-      void refreshCharacters('all');
-    }, 2500);
-    return () => clearInterval(interval);
-  }, [hasQueuedPortrait, refreshCharacters]);
+  usePortraitPolling(hasQueuedPortrait, refreshQueuedPortraits);
 
-  // The editor keeps a snapshot of the character it opened; the list above
-  // refreshes on the interval, so read the live row (status and progress) for
-  // the avatar box from the refreshed list and fall back to the snapshot.
+  // The editor keeps a snapshot of the character it opened; read the live row
+  // for render status, progress and a newly finished avatar.
   const liveEditingCharacter = editingCharacter
     ? characters.find((c) => c.id === editingCharacter.id) ?? editingCharacter
     : null;
+  useLiveAvatar(editingCharacter?.id, liveEditingCharacter?.avatar, setFormData);
 
   const { data: alignmentData } = useQuery<AlignmentSummaryData>(
     CHARACTER_ALIGNMENT_SUMMARY_QUERY,

@@ -484,22 +484,32 @@ export default function CharacterForm({
                         </button>
                       </>
                     ) : isServerGeneratedAvatar(formData.avatar) ? (
-                      <div
-                        title="Portrait generated on the server"
-                        className="border-input bg-muted/50 text-muted-foreground flex h-20 w-20 flex-col items-center justify-center gap-1.5 rounded-xl border"
-                      >
-                        <Sparkles size={22} aria-hidden />
-                        <span className="px-1 text-center text-[10px] font-medium leading-tight">
-                          Generated on server
-                        </span>
-                      </div>
+                      <>
+                        <div
+                          title="Portrait generated on the server"
+                          className="border-input bg-muted/50 text-muted-foreground flex h-20 w-20 flex-col items-center justify-center gap-1.5 rounded-xl border"
+                        >
+                          <Sparkles size={22} aria-hidden />
+                          <span className="px-1 text-center text-[10px] font-medium leading-tight">
+                            Generated on server
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => update('avatar', '')}
+                          aria-label="Remove avatar"
+                          className="bg-destructive text-destructive-foreground hover:bg-destructive-hover absolute -top-2 -right-2 flex h-8 w-8 items-center justify-center rounded-full"
+                        >
+                          <X size={14} />
+                        </button>
+                      </>
                     ) : portraitStatus === 'queued' ? (
                       <div
                         role="status"
-                        aria-label="Portrait queued for rendering"
                         className="from-primary/50 to-secondary flex h-20 w-20 flex-col items-center justify-center gap-1 rounded-xl bg-gradient-to-br"
                       >
                         <Loader2 size={24} className="animate-spin text-white" aria-hidden />
+                        <span className="sr-only">Portrait rendering</span>
                         {portraitPct != null && (
                           <span className="text-2xs font-semibold text-white/80">{portraitPct}%</span>
                         )}
@@ -521,11 +531,13 @@ export default function CharacterForm({
                       placeholder="e.g., Helpful Assistant"
                     />
                     {isServerGeneratedAvatar(formData.avatar) ? (
-                      // The pipeline-rendered face is stored as a marker, not a
-                      // URL: there is no link for the user to read or edit here.
-                      // A re-render happens from the character card's portrait menu.
-                      <div>
-                        <label className="mb-1.5 block text-sm font-medium text-foreground">Avatar</label>
+                      // The pipeline link points into the render host, so it is not
+                      // shown for editing. A re-render happens from the character
+                      // card's portrait menu; removing the avatar clears it.
+                      <div role="group" aria-labelledby={`${id}-avatar-label`}>
+                        <span id={`${id}-avatar-label`} className="mb-1.5 block text-sm font-medium text-foreground">
+                          Avatar
+                        </span>
                         <div className="border-input bg-muted text-muted-foreground flex h-11 items-center gap-2 rounded-lg border px-3 text-sm">
                           <Sparkles size={14} aria-hidden />
                           Generated on server

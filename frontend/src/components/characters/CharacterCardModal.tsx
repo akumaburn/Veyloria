@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { usePortraitPolling } from '@/hooks/usePortraitRefresh';
 import { useQuery } from '@apollo/client';
 import { Bot, Loader2, Tag } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
@@ -335,11 +335,7 @@ export function CharacterCardModal() {
   // in-flight box can show the live progress percentage; the interval stops
   // when the render reaches a terminal status.
   const portraitQueued = character?.portraitStatus === 'queued';
-  useEffect(() => {
-    if (!portraitQueued) return;
-    const interval = setInterval(() => void refetch(), 2500);
-    return () => clearInterval(interval);
-  }, [portraitQueued, refetch]);
+  usePortraitPolling(portraitQueued, refetch);
 
   if (!characterId) return null;
 

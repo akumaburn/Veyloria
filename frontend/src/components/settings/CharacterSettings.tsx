@@ -1,4 +1,5 @@
 import { useCharacterGeneration } from '@/hooks/useCharacterGeneration';
+import { useLiveAvatar, usePortraitPolling } from '@/hooks/usePortraitRefresh';
 /**
  * Character Settings Component
  *
@@ -73,7 +74,7 @@ export const CharacterSettings = () => {
     isLoading,
     error,
     fetchCharacters,
-    refreshCharacters,
+    refreshQueuedPortraits,
     createCharacter,
     updateCharacter,
     deleteCharacter,
@@ -97,27 +98,17 @@ export const CharacterSettings = () => {
     fetchCharacters();
   }, [fetchCharacters]);
 
-  // Portrait rows flip pending → complete/failed on the backend a few seconds
-  // after a character is created, and the avatar lands with them. While any
-  // listed character has a queued portrait, silently refresh the list on an
-  // interval so the card's status (and the finished avatar) update without a
-  // reload — refreshCharacters skips the loading state, so the grid never
-  // flickers.
+  // While a portrait renders, re-read those characters so the cards and the
+  // editor's avatar box pick up the finished avatar without a reload.
   const hasQueuedPortrait = characters.some((c) => c.portraitStatus === 'queued');
-  useEffect(() => {
-    if (!hasQueuedPortrait) return;
-    const interval = setInterval(() => {
-      refreshCharacters(selectedFilter);
-    }, 2500);
-    return () => clearInterval(interval);
-  }, [hasQueuedPortrait, selectedFilter, refreshCharacters]);
+  usePortraitPolling(hasQueuedPortrait, refreshQueuedPortraits);
 
-  // The editor keeps a snapshot of the character it opened; the list above
-  // refreshes on the interval, so read the live row (status and progress) for
-  // the avatar box from the refreshed list and fall back to the snapshot.
+  // The editor keeps a snapshot of the character it opened; read the live row
+  // for render status, progress and a newly finished avatar.
   const liveEditingCharacter = editingCharacter
     ? characters.find((c) => c.id === editingCharacter.id) ?? editingCharacter
     : null;
+  useLiveAvatar(editingCharacter?.id, liveEditingCharacter?.avatar, setFormData);
 
   const { data: alignmentData } = useQuery<AlignmentSummaryData>(
     CHARACTER_ALIGNMENT_SUMMARY_QUERY,
@@ -430,13 +421,13 @@ export const CharacterSettings = () => {
                         </span>
                       )}
                     </div>
-                    {character.avatar && character.portraitStatus === 'queued' && (
+                    {displayAvatar(character.avatar) && character.portraitStatus === 'queued' && (
                       <PortraitProgressLabel label="Regenerating portrait" progress={character.portraitProgress} />
                     )}
-                    {!character.avatar && character.portraitStatus === 'queued' && (
+                    {!displayAvatar(character.avatar) && character.portraitStatus === 'queued' && (
                       <PortraitProgressLabel label="Generating portrait" progress={character.portraitProgress} />
                     )}
-                    {!character.avatar && character.portraitStatus === 'failed' && (
+                    {!displayAvatar(character.avatar) && character.portraitStatus === 'failed' && (
                       <p
                         title={character.portraitError || undefined}
                         className="text-destructive mt-1 flex items-center gap-1 text-xs"

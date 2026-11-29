@@ -7,7 +7,7 @@ import {
 } from '@apollo/client';
 import { setContext } from '@apollo/client/link/context';
 import { onError } from '@apollo/client/link/error';
-import type { FetchResult } from '@apollo/client';
+import type { FetchResult, NextLink, ObservableSubscription, Operation } from '@apollo/client';
 import { toast } from 'react-hot-toast';
 import { apiUrl as GRAPHQL_ENDPOINT } from './env';
 import { mergeTerrainData } from './apolloCachePolicies';
@@ -215,45 +215,44 @@ const PARSE_RETRY_DELAY_MS = 800;
 const isParseFaultError = (e: { message?: string } | undefined): boolean =>
   TRANSIENT_PARSE_FAULTS.some((n) => String(e?.message ?? '').toLowerCase().includes(n));
 
-// Bounded retry for transient parse faults. The retried response itself is
-// inspected (not the error link, which the retry stream bypasses) and the
-// retry chains one level deeper while the server keeps rejecting. Each level
-// is one additional resend; attemptsLeft counts them down.
-const retryParseFault = (operation: any, forward: (op: any) => any, attemptsLeft: number): Observable<FetchResult> =>
+// Bounded retry for transient parse faults. The retried response is inspected
+// here because a resent request bypasses the error link: while the server keeps
+// rejecting the body, the next attempt is chained, and once attempts run out
+// the fault is reported like any other GraphQL error.
+const retryParseFault = (
+  operation: Operation,
+  forward: NextLink,
+  attemptsLeft: number,
+): Observable<FetchResult> =>
   new Observable<FetchResult>((observer) => {
-    let chained: { unsubscribe(): void } | null = null;
-    let settled = false;
-    const finish = (result: FetchResult) => {
-      if (settled) return;
-      settled = true;
-      observer.next(result);
-      observer.complete();
-    };
+    let attempt: ObservableSubscription | undefined;
+    let retry: ObservableSubscription | undefined;
     const timer = setTimeout(() => {
-      forward(operation).subscribe({
-        next: (result: { errors?: readonly { message?: string }[] }) => {
-          const errs = Array.isArray(result?.errors) ? result.errors : [];
-          const allParseFaults = errs.length > 0 && errs.every((e) => isParseFaultError(e));
-          if (allParseFaults && attemptsLeft > 1) {
-            // Chain the next bounded retry; the outer stream stays open
-            // until that level settles, so do NOT finish here.
-            chained = retryParseFault(operation, forward, attemptsLeft - 1).subscribe({
-              next: (v) => finish(v),
-              error: (e: unknown) => { if (!settled) { settled = true; observer.error(e); } },
-            });
-          } else {
-            finish(result as FetchResult);
+      attempt = forward(operation).subscribe({
+        next: (result) => {
+          const errors = result.errors ?? [];
+          const stillFaulty = errors.length > 0 && errors.every((e) => isParseFaultError(e));
+          if (stillFaulty && attemptsLeft > 1) {
+            retry = retryParseFault(operation, forward, attemptsLeft - 1).subscribe(observer);
+            return;
           }
+          if (stillFaulty) {
+            toast.error(errors[0].message);
+            console.error(`GraphQL error after ${MAX_PARSE_RETRIES} retries: ${errors[0].message}`);
+          }
+          observer.next(result);
         },
-        error: (e: unknown) => { if (!settled) { settled = true; observer.error(e); } },
-        // A GraphQL result stream always emits next before complete; when a
-        // retry was chained, complete must not settle the outer stream.
-        complete: () => { if (!chained) finish({ data: undefined } as FetchResult); },
+        error: (error: unknown) => observer.error(error),
+        // Once a retry is chained, it settles the stream instead.
+        complete: () => {
+          if (!retry) observer.complete();
+        },
       });
     }, PARSE_RETRY_DELAY_MS + Math.random() * 400);
     return () => {
       clearTimeout(timer);
-      chained?.unsubscribe();
+      attempt?.unsubscribe();
+      retry?.unsubscribe();
     };
   });
 
