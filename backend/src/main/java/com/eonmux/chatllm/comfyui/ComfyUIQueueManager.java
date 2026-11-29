@@ -77,14 +77,6 @@ public class ComfyUIQueueManager {
     // a wedged pool Uni (no onSubscribe, no terminal event) still resolves
     // as a TimeoutException instead of stalling the sweep forever.
     private static final long DB_TIMEOUT_SECONDS = 10;
-    /**
-     * Value stored in `character.avatar` when the face image was rendered by
-     * this pipeline. A marker, not a URL: the raw /view link points at the
-     * internal render host and is useless (and leaky) in the edit form, so the
-     * frontend shows a read-only "generated on server" badge for this value.
-     * Must stay in sync with SERVER_GENERATED_AVATAR in frontend/src/lib/avatar.ts.
-     */
-    public static final String GENERATED_AVATAR = "server-generated";
     // Consecutive sweep errors tolerated before a job is failed.
     private static final int MAX_CONSECUTIVE_POLL_ERRORS = 5;
     private static final long SWEEP_INTERVAL_MS = 2000;
@@ -577,13 +569,14 @@ public class ComfyUIQueueManager {
             }
 
             // A finished character-bound image owns the character's face:
-            // mark the avatar as server-generated. The stored value is the
-            // GENERATED_AVATAR marker, not the raw /view URL — the URL is
-            // internal to the pipeline (it points at the render host), and the
-            // edit form shows a "generated on server" badge for the marker
-            // instead of a URL. The eight reference crops are derived only
-            // from the 1024x1024 sheet; an 832x1216 in-card re-render sets
-            // the marker alone, so a character whose only face is a portrait
+            // the stored avatar is the render URL itself, because the grid,
+            // cards, and chat headers all display character.avatar directly.
+            // The URL points at the internal render host, so the edit form
+            // masks pipeline /view links with a read-only "generated on
+            // server" badge (frontend/src/lib/avatar.ts) instead of showing
+            // the raw link. The eight reference crops are derived only from
+            // the 1024x1024 sheet; an 832x1216 in-card re-render sets the
+            // avatar alone, so a character whose only face is a portrait
             // render still ends up avatar-consistent.
             Integer w = row.getInteger("width");
             Integer h = row.getInteger("height");
@@ -591,9 +584,9 @@ public class ComfyUIQueueManager {
             if (refCharacterId != null && !refCharacterId.isEmpty()) {
                 String avatarQuery = "UPDATE `character` SET avatar = ? WHERE characterUUID = ?";
                 mysqlPool.preparedQuery(avatarQuery)
-                    .execute(Tuple.of(GENERATED_AVATAR, refCharacterId))
+                    .execute(Tuple.of(item.getResultUrl(), refCharacterId))
                     .await().atMost(java.time.Duration.ofSeconds(DB_TIMEOUT_SECONDS));
-                log.info("Marked character {} avatar server-generated from image {}", refCharacterId, item.getJobId());
+                log.info("Set character {} avatar from image {}", refCharacterId, item.getJobId());
                 if (w != null && h != null && w == 1024 && h == 1024) {
                     sheetRefService.deriveReferences(refCharacterId, item.getResultUrl())
                         .await().atMost(java.time.Duration.ofSeconds(DB_TIMEOUT_SECONDS * 3));

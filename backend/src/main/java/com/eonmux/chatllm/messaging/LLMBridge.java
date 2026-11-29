@@ -1970,16 +1970,15 @@ public class LLMBridge {
     }
 
     private static JsonObject characterToJson(com.eonmux.chatllm.models.Character ch) {
-        // The server-generated avatar marker is not a URL; keep it out of the
-        // LLM-facing character JSON.
-        String avatar = com.eonmux.chatllm.comfyui.ComfyUIQueueManager.GENERATED_AVATAR.equals(ch.getAvatar())
-                ? null
-                : ch.getAvatar();
+        // Pipeline avatars are internal render-host /view links; keep them out
+        // of the LLM-facing character JSON (user-supplied URLs stay).
+        String avatar = ch.getAvatar();
+        boolean pipelineUrl = avatar != null && avatar.contains("/view?filename=chatllm_");
         return new JsonObject()
                 .put("id", ch.getId().toString())
                 .put("name", ch.getName())
                 .put("systemPrompt", ch.getSystemPrompt())
-                .put("avatar", avatar);
+                .put("avatar", pipelineUrl ? null : avatar);
     }
 
     private Uni<Void> triggerNextCharacter(String conversationId, JsonObject nextCharacter, String userId) {
