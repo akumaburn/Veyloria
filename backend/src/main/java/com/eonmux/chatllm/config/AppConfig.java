@@ -751,10 +751,10 @@ public class AppConfig {
     @ConfigProperty(name = "chatllm.comfyui.output-dir", defaultValue = "./comfyui-output")
     String comfyuiOutputDir;
 
-    // The cap guards the in-memory queue only; GPU work is serialized by
-    // ComfyUIQueueManager.MAX_CONCURRENT_JOBS. It must fit a full roster
-    // burst (12+ members submit their auto portraits in the same millisecond)
-    // or the tail of the roster is rejected and stuck pending forever.
+    // Caps the in-memory queue (pending plus active jobs); GPU work is
+    // serialized by ComfyUIQueueManager.MAX_CONCURRENT_JOBS. It must fit a
+    // full roster burst (12+ members submit their auto portraits at once),
+    // since a submit beyond the cap fails that portrait.
     @ConfigProperty(name = "chatllm.comfyui.max-queue-size", defaultValue = "50")
     int comfyuiMaxQueueSize;
 

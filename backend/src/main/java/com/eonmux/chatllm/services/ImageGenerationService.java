@@ -1,7 +1,11 @@
 package com.eonmux.chatllm.services;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import com.eonmux.chatllm.comfyui.ComfyUIClient;
+import com.eonmux.chatllm.comfyui.ComfyUIQueueManager;
+import com.eonmux.chatllm.comfyui.ComfyUIWorkflowBuilder;
 import com.eonmux.chatllm.comfyui.PromptEnhancer;
+import com.eonmux.chatllm.config.AppConfig;
 import com.eonmux.chatllm.utils.Time4JHelper;
 import jakarta.inject.Inject;
 import com.eonmux.chatllm.models.GeneratedImage;
@@ -14,9 +18,16 @@ import io.vertx.mutiny.sqlclient.Row;
 import io.vertx.mutiny.sqlclient.Tuple;
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
 @ApplicationScoped
@@ -29,13 +40,13 @@ public class ImageGenerationService {
     @Inject
     PromptEnhancer promptEnhancer;
     @Inject
-    com.eonmux.chatllm.config.AppConfig config;
+    AppConfig config;
     @Inject
-    com.eonmux.chatllm.comfyui.ComfyUIQueueManager queueManager;
+    ComfyUIQueueManager queueManager;
     @Inject
-    com.eonmux.chatllm.comfyui.ComfyUIWorkflowBuilder workflowBuilder;
+    ComfyUIWorkflowBuilder workflowBuilder;
     @Inject
-    com.eonmux.chatllm.comfyui.ComfyUIClient comfyuiClient;
+    ComfyUIClient comfyuiClient;
 
     /** A reference image ready to upload to ComfyUI. */
     public static class RefImage {
@@ -262,15 +273,15 @@ public class ImageGenerationService {
     /** Read a reference image; absolute paths are used as-is, relative ones resolve under the uploads directory. */
     private byte[] readReferenceFile(String referencePath) {
         try {
-            java.nio.file.Path path = java.nio.file.Paths.get(referencePath);
+            Path path = Paths.get(referencePath);
             if (!path.isAbsolute()) {
-                path = java.nio.file.Paths.get(config.getUploadsDirectory()).resolve(referencePath);
+                path = Paths.get(config.getUploadsDirectory()).resolve(referencePath);
             }
-            if (!java.nio.file.Files.isRegularFile(path)) {
+            if (!Files.isRegularFile(path)) {
                 log.warn("Reference image not found: {}", path);
                 return null;
             }
-            return java.nio.file.Files.readAllBytes(path);
+            return Files.readAllBytes(path);
         } catch (Exception e) {
             log.warn("Failed to read reference image {}: {}", referencePath, e.getMessage());
             return null;
@@ -311,206 +322,259 @@ public class ImageGenerationService {
         return String.join(", ", parts);
     }
 
+    /** Message carried by the failure when ComfyUI is disabled. */
+    public static final String IMAGE_GENERATION_DISABLED = "Image generation is disabled";
+    /** Message carried by the failure when a portrait for the character is already in flight. */
+    public static final String PORTRAIT_ALREADY_RENDERING = "A portrait is already rendering for this character";
+
+    // A row is a portrait job when its metadata records the avatar intent;
+    // it is in flight until its status reaches a terminal value.
+    private static final String PORTRAIT_IN_FLIGHT_SQL = """
+        SELECT COUNT(*) FROM generated_image gi
+        WHERE gi.characterId = c.characterUUID
+          AND gi.filePath LIKE 'pending/%'
+          AND (JSON_UNQUOTE(JSON_EXTRACT(COALESCE(gi.metadata, '{}'), '$.setAvatar')) = 'true'
+               OR JSON_UNQUOTE(JSON_EXTRACT(COALESCE(gi.metadata, '{}'), '$.autoPortrait')) = 'true')
+          AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(gi.metadata, '{}'), '$.status')), 'pending')
+              NOT IN ('complete', 'failed', 'cancelled')
+        """;
+
+    // Characters whose portrait is between the in-flight check and the row
+    // insert, so two concurrent requests cannot both pass the check.
+    private final Set<String> portraitClaims = ConcurrentHashMap.newKeySet();
+
     /**
-     * Queue the one-off initial portrait for a freshly saved character that
-     * has no avatar yet. Nonblocking by contract: callers subscribe and
-     * forget, so every step degrades to a logged error instead of failing the
-     * character save. Skips when ComfyUI is disabled, the character already
-     * has an avatar, or an in-flight portrait row (filePath pending/) already
-     * exists for the character. The row is conversation-less, so the
-     * completion consumer must tolerate a null conversationId.
+     * Per-request options for {@link #submitGeneration}: the owning
+     * conversation (null for character-level portraits), the character the
+     * image depicts, optional sampler overrides, and the completion intent.
+     * {@code setAvatar} makes the finished image the character's avatar
+     * (and, for a 1024x1024 sheet, the source of its reference crops);
+     * {@code autoPortrait} marks a service-queued portrait whose status the
+     * character list reports.
      */
-    public Uni<Void> queueInitialPortrait(String characterId) {
+    public record GenerationOptions(String conversationId, String characterId,
+                                    Integer steps, Double cfg,
+                                    boolean setAvatar, boolean autoPortrait) {
+    }
+
+    /**
+     * Queue the one-off initial portrait for a character that has no avatar
+     * yet. Emits true when a portrait job was queued, false when it was
+     * skipped: ComfyUI disabled, the character missing or already having an
+     * avatar, or a portrait for it already in flight. Errors while checking,
+     * preparing, or queueing fail the Uni.
+     */
+    public Uni<Boolean> queueInitialPortrait(String characterId) {
         if (characterId == null || characterId.isEmpty()) {
-            return Uni.createFrom().voidItem();
+            return Uni.createFrom().item(false);
         }
         if (!config.isComfyuiEnabled()) {
             log.debug("ComfyUI disabled; not queueing initial portrait for character {}", characterId);
-            return Uni.createFrom().voidItem();
+            return Uni.createFrom().item(false);
         }
-        return needsInitialPortrait(characterId)
-            .chain(needed -> {
-                if (!needed) {
-                    log.info("Character {} already has an avatar or in-flight portrait; skipping auto portrait", characterId);
-                    return Uni.createFrom().<Void>voidItem();
+        if (!portraitClaims.add(characterId)) {
+            log.info("Portrait for character {} is already being queued; skipping auto portrait", characterId);
+            return Uni.createFrom().item(false);
+        }
+        return portraitState(characterId)
+            .chain(state -> {
+                if (!state.exists || state.hasAvatar || state.inFlight) {
+                    log.info("Character {} skipped for auto portrait (exists={}, hasAvatar={}, inFlight={})",
+                        characterId, state.exists, state.hasAvatar, state.inFlight);
+                    return Uni.createFrom().item(false);
                 }
-                return submitInitialPortrait(characterId);
+                return queuePortrait(characterId).replaceWith(true);
             })
+            .eventually(() -> portraitClaims.remove(characterId))
             .onFailure().invoke(err ->
                 log.error("Failed to queue initial portrait for character {}: {}", characterId, err.getMessage()));
     }
 
     /**
-     * Re-render a character's portrait on top of the existing avatar.
-     * Unlike {@link #queueInitialPortrait} it does not require the character
-     * to be avatar-less: when the job completes, the completion consumer
-     * points character.avatar at the new 1024x1024 sheet and re-derives the
-     * reference crops, so the old file is simply superseded. Fails (does not
-     * skip) when the character row is gone so the GraphQL caller can surface
-     * the error. Skips when ComfyUI is disabled. The row is
-     * conversation-less, so the completion consumer must tolerate a null
-     * conversationId.
+     * Re-render a character's portrait on top of the existing avatar. The
+     * Uni completes once the job is queued; the avatar and reference crops
+     * are replaced when it finishes. Fails with {@link IllegalStateException}
+     * when ComfyUI is disabled or a portrait for the character is already in
+     * flight, and with {@link IllegalArgumentException} when the character
+     * does not exist.
      */
     public Uni<Void> regeneratePortrait(String characterId) {
         if (characterId == null || characterId.isEmpty()) {
-            return Uni.createFrom().voidItem();
+            return Uni.createFrom().failure(new IllegalArgumentException("Character not found: " + characterId));
         }
         if (!config.isComfyuiEnabled()) {
-            log.debug("ComfyUI disabled; not regenerating portrait for character {}", characterId);
-            return Uni.createFrom().voidItem();
+            return Uni.createFrom().failure(new IllegalStateException(IMAGE_GENERATION_DISABLED));
         }
-        return characterExists(characterId)
-            .chain(exists -> {
-                if (!exists) {
+        if (!portraitClaims.add(characterId)) {
+            return Uni.createFrom().failure(new IllegalStateException(PORTRAIT_ALREADY_RENDERING));
+        }
+        return portraitState(characterId)
+            .chain(state -> {
+                if (!state.exists) {
                     return Uni.createFrom().<Void>failure(
                         new IllegalArgumentException("Character not found: " + characterId));
                 }
-                return submitInitialPortrait(characterId);
+                if (state.inFlight) {
+                    return Uni.createFrom().<Void>failure(new IllegalStateException(PORTRAIT_ALREADY_RENDERING));
+                }
+                return queuePortrait(characterId).replaceWithVoid();
             })
+            .eventually(() -> portraitClaims.remove(characterId))
             .onFailure().invoke(err ->
-                log.error("Failed to regenerate portrait for character {}: {}", characterId, err.getMessage()));
+                log.warn("Portrait regeneration for character {} not queued: {}", characterId, err.getMessage()));
     }
 
     /**
-     * Shared submit path for portrait jobs. 1024x1024 on purpose: the
-     * completion consumer treats a finished 1024x1024 sheet as the character's
-     * face and derives the eight reference crops from it.
+     * Prepare and queue a 1024x1024 portrait sheet for the character. The
+     * row is conversation-less and records the avatar intent, so completion
+     * sets the avatar and derives the eight reference crops from the sheet.
      */
-    private Uni<Void> submitInitialPortrait(String characterId) {
+    private Uni<GeneratedImage> queuePortrait(String characterId) {
         return prepareGeneration(null, characterId, null, null,
                 1024, 1024, "character_portrait", null)
-            .chain(job -> buildAndSubmitInitialPortrait(job, characterId));
+            .chain(job -> submitGeneration(job,
+                new GenerationOptions(null, characterId, null, null, true, true)));
     }
 
-    /** True when the character row exists. */
-    private Uni<Boolean> characterExists(String characterId) {
-        return pool.preparedQuery("SELECT 1 FROM `character` WHERE characterUUID = ?")
-            .execute(Tuple.of(characterId))
-            .map(rows -> rows.size() > 0)
-            .onFailure().recoverWithItem(err -> {
-                log.warn("Failed to check portrait state for character {}: {}", characterId, err.getMessage());
-                return false;
-            });
+    /** Whether the character exists, already has an avatar, and has a portrait in flight. */
+    record PortraitState(boolean exists, boolean hasAvatar, boolean inFlight) {
     }
 
-    /** True when the character has no avatar and no in-flight portrait row. */
-    private Uni<Boolean> needsInitialPortrait(String characterId) {
-        String query = "SELECT c.avatar AS avatar, "
-            + "(SELECT COUNT(*) FROM generated_image gi WHERE gi.characterId = ? "
-            + "AND gi.filePath LIKE 'pending/%') AS inFlight "
+    Uni<PortraitState> portraitState(String characterId) {
+        String query = "SELECT c.avatar AS avatar, (" + PORTRAIT_IN_FLIGHT_SQL + ") AS inFlight "
             + "FROM `character` c WHERE c.characterUUID = ?";
         return pool.preparedQuery(query)
-            .execute(Tuple.of(characterId, characterId))
+            .execute(Tuple.of(characterId))
             .map(rows -> {
-                if (rows.size() == 0) return false;
+                if (rows.size() == 0) return new PortraitState(false, false, false);
                 Row row = rows.iterator().next();
                 String avatar = row.getString("avatar");
-                long inFlight = row.getLong("inFlight");
-                return (avatar == null || avatar.isBlank()) && inFlight == 0;
-            })
-            .onFailure().recoverWithItem(err -> {
-                log.warn("Failed to check initial portrait state for character {}: {}", characterId, err.getMessage());
-                return false;
+                Long inFlight = row.getLong("inFlight");
+                return new PortraitState(true,
+                    avatar != null && !avatar.isBlank(),
+                    inFlight != null && inFlight > 0);
             });
     }
 
-    private Uni<Void> buildAndSubmitInitialPortrait(ImageJob job, String characterId) {
-        int effectiveSteps = job.defaultParams.getInteger("steps", 20);
-        double effectiveCfg = job.defaultParams.getDouble("cfg", 7.0);
+    /**
+     * Build the ComfyUI graph for a prepared job, insert its pending
+     * generated_image row, and hand it to the queue manager. The prompt id
+     * is persisted on the row as soon as ComfyUI accepts the job so startup
+     * reconciliation can re-adopt it. Emits the inserted image. Fails when
+     * ComfyUI is disabled, when a reference-conditioned graph has no
+     * loadable references, or when the queue rejects the job (the row is
+     * then marked failed before the failure propagates).
+     */
+    public Uni<GeneratedImage> submitGeneration(ImageJob job, GenerationOptions options) {
+        if (!config.isComfyuiEnabled()) {
+            return Uni.createFrom().failure(new IllegalStateException(IMAGE_GENERATION_DISABLED));
+        }
+        int steps = options.steps() != null ? options.steps() : job.defaultParams.getInteger("steps", 20);
+        double cfg = options.cfg() != null ? options.cfg() : job.defaultParams.getDouble("cfg", 7.0);
+        // Chosen here so the row, the submitted graph, and the completion
+        // update all agree on it.
         long seed = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
         String imageId = UUID.randomUUID().toString();
 
         boolean ref2VA = job.template != null && containsNodeClass(job.template, "MiniMaxH3ReferenceToVideo");
         boolean needsRefs = ref2VA && containsNodeClass(job.template, "LoadImage");
-        if (ref2VA && needsRefs && job.referenceImages.isEmpty()) {
-            // Unreachable while prepareGeneration falls back to a plain
-            // template, but a submit without refs would render a generic sheet.
-            return Uni.createFrom().<Void>failure(new IllegalStateException(
-                "The reference-conditioned portrait workflow needs at least one reference image, "
-                + "but character " + characterId + " has none loadable."));
-        }
-
         Uni<List<String>> uploadsUni = needsRefs
             ? uploadReferenceImages(job.referenceImages)
             : Uni.createFrom().item(new ArrayList<String>());
 
         return uploadsUni.chain(names -> {
-            boolean useRef2VA = ref2VA && (!needsRefs || !names.isEmpty());
-            JsonObject workflow;
-            if (useRef2VA) {
-                workflow = workflowBuilder.buildRef2VAWorkflow(
-                    job.template, resolveRef2VAPrompt(job), seed, job.width, job.height, names);
-            } else if (job.template != null) {
-                JsonObject overrides = new JsonObject()
-                    .put("positive_prompt", job.prompt != null ? job.prompt : "")
-                    .put("negative_prompt", job.negativePrompt)
-                    .put("width", job.width)
-                    .put("height", job.height)
-                    .put("steps", effectiveSteps)
-                    .put("cfg", effectiveCfg)
-                    .put("checkpoint", config.getComfyuiDefaultCheckpoint())
-                    .put("sampler_name", config.getComfyuiDefaultSampler())
-                    .put("seed", seed);
-                String lora = config.getComfyuiDefaultLora();
-                if (!lora.isEmpty()) overrides.put("lora", lora);
-                workflow = workflowBuilder.buildFromTemplate(job.template, overrides);
-            } else {
-                workflow = workflowBuilder.buildTxt2ImgWorkflow(
-                    job.prompt != null ? job.prompt : "", job.negativePrompt,
-                    job.width, job.height, seed,
-                    config.getComfyuiDefaultCheckpoint(), effectiveSteps);
+            // An H3 graph without references would render a generic sheet,
+            // so it is never submitted unfilled.
+            if (needsRefs && names.isEmpty()) {
+                return Uni.createFrom().<GeneratedImage>failure(new IllegalStateException(
+                    "The reference-conditioned portrait workflow needs at least one reference image, but character "
+                        + options.characterId() + " has none loadable. Upload reference images for the character "
+                        + "before generating."));
             }
-            return insertInitialPortraitRow(imageId, characterId, job,
-                    seed, effectiveSteps, effectiveCfg)
-                .chain(ignored -> queueManager.submitWithId(imageId, null, characterId, workflow,
-                        promptId -> persistPortraitPromptId(imageId, promptId))
-                    .invoke(jobId -> log.info("Submitted ComfyUI job {} for auto portrait {}", jobId, imageId))
-                    .replaceWithVoid()
-                    .onFailure().invoke(err -> {
-                        log.error("Failed to submit ComfyUI job for auto portrait {}: {}", imageId, err.getMessage());
-                        // The fail-mark Uni must be subscribed here: .invoke()
-                        // discards its return value, and a never-subscribed
-                        // pool UPDATE executes silently zero times, leaving the
-                        // row `pending` forever (observed: 7 of 12 roster
-                        // portraits stuck after a queue-full rejection).
-                        markInitialPortraitFailed(imageId, err.getMessage())
-                            .subscribe().with(
-                                done -> {},
-                                f -> log.error("Failed to mark auto portrait {} as failed: {}", imageId, f.getMessage()));
-                    }));
+            JsonObject workflow = buildWorkflow(job, names, ref2VA, seed, steps, cfg);
+            return insertPendingRow(imageId, job, options, seed, steps, cfg)
+                .chain(image -> queueManager.submitWithId(imageId, options.conversationId(),
+                        options.characterId(), workflow, promptId -> persistPromptId(imageId, promptId))
+                    .invoke(jobId -> log.info("Submitted ComfyUI job {} (setAvatar={})", jobId, options.setAvatar()))
+                    .onFailure().call(err -> markGenerationFailed(imageId, err.getMessage())
+                        .onFailure().recoverWithNull())
+                    .replaceWith(image));
         });
     }
 
-    private Uni<Void> insertInitialPortraitRow(String imageId, String characterId, ImageJob job,
-                                               long seed, int effectiveSteps, double effectiveCfg) {
+    private JsonObject buildWorkflow(ImageJob job, List<String> refNames, boolean ref2VA,
+                                     long seed, int steps, double cfg) {
+        if (ref2VA) {
+            return workflowBuilder.buildRef2VAWorkflow(
+                job.template, resolveRef2VAPrompt(job), seed, job.width, job.height, refNames);
+        }
+        String positive = job.prompt != null ? job.prompt : "";
+        if (job.template != null) {
+            // A null negative lets the template's own negative node stand.
+            JsonObject overrides = new JsonObject()
+                .put("positive_prompt", positive)
+                .put("negative_prompt", job.negativePrompt)
+                .put("width", job.width)
+                .put("height", job.height)
+                .put("steps", steps)
+                .put("cfg", cfg)
+                .put("checkpoint", config.getComfyuiDefaultCheckpoint())
+                .put("sampler_name", config.getComfyuiDefaultSampler())
+                .put("seed", seed);
+            String lora = config.getComfyuiDefaultLora();
+            if (!lora.isEmpty()) overrides.put("lora", lora);
+            return workflowBuilder.buildFromTemplate(job.template, overrides);
+        }
+        return workflowBuilder.buildTxt2ImgWorkflow(positive, job.negativePrompt,
+            job.width, job.height, seed, config.getComfyuiDefaultCheckpoint(), steps);
+    }
+
+    private Uni<GeneratedImage> insertPendingRow(String imageId, ImageJob job, GenerationOptions options,
+                                                 long seed, int steps, double cfg) {
         JsonObject metadata = new JsonObject()
-            .put("steps", effectiveSteps)
-            .put("cfg", effectiveCfg)
-            .put("status", "pending")
-            .put("autoPortrait", true);
+            .put("steps", steps)
+            .put("cfg", cfg)
+            .put("status", "pending");
+        if (options.setAvatar()) metadata.put("setAvatar", true);
+        if (options.autoPortrait()) metadata.put("autoPortrait", true);
+        String pendingFilePath = "pending/" + imageId;
         String insertQuery = """
             INSERT INTO generated_image (imageId, conversationId, characterId, prompt, negativePrompt, workflowId, width, height, seed, metadata, filePath)
-            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
         return pool.preparedQuery(insertQuery)
             .execute(Tuple.tuple()
-                .addValue(imageId).addValue(characterId)
+                .addValue(imageId).addValue(options.conversationId()).addValue(options.characterId())
                 .addValue(job.prompt).addValue(job.negativePrompt)
                 .addValue(job.workflowId).addValue(job.width).addValue(job.height)
                 .addValue(seed).addValue(metadata.encode())
-                .addValue("pending/" + imageId))
-            .replaceWithVoid()
-            .invoke(ignored -> log.info("Queued auto portrait {} for character {}", imageId, characterId));
+                .addValue(pendingFilePath))
+            .map(ignored -> GeneratedImage.builder()
+                .imageId(UUID.fromString(imageId))
+                .conversationId(options.conversationId() != null ? UUID.fromString(options.conversationId()) : null)
+                .characterId(options.characterId() != null ? UUID.fromString(options.characterId()) : null)
+                .prompt(job.prompt)
+                .negativePrompt(job.negativePrompt)
+                .workflowId(job.workflowId)
+                .width(job.width)
+                .height(job.height)
+                .seed(seed)
+                .filePath(pendingFilePath)
+                .metadata(metadata)
+                .createdAt(Time4JHelper.localDateTimeToString(LocalDateTime.now(ZoneOffset.UTC)))
+                .build())
+            .invoke(ignored -> log.info("Inserted pending image {} (character {}, conversation {})",
+                imageId, options.characterId(), options.conversationId()));
     }
 
     /**
-     * Persist the ComfyUI prompt id on the portrait row's metadata the moment
-     * /prompt accepts the job. This is the key that lets
-     * {@link #reconcileStalePortraits()} re-adopt the in-flight render after a
-     * backend restart. Fire-and-forget: a failed persist degrades to a row the
-     * reconcile pass cannot adopt, never to a failed character save.
+     * Persist the ComfyUI prompt id on the row's metadata the moment /prompt
+     * accepts the job; it is the key {@link #reconcileStalePortraits()} uses
+     * to re-adopt the render after a backend restart. Runs from the queue
+     * manager's dispatch callback, so it subscribes itself; a failed persist
+     * only means the row cannot be re-adopted after a restart.
      */
-    private void persistPortraitPromptId(String imageId, String promptId) {
+    private void persistPromptId(String imageId, String promptId) {
         String updateQuery = """
             UPDATE generated_image
             SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.promptId', ?)
@@ -520,43 +584,45 @@ public class ImageGenerationService {
             .execute(Tuple.tuple()
                 .addValue(promptId).addValue(imageId))
             .subscribe().with(
-                ignored -> log.info("Persisted ComfyUI promptId {} for auto portrait {}", promptId, imageId),
-                err -> log.warn("Failed to persist ComfyUI promptId for auto portrait {}: {}", imageId, err.getMessage()));
+                ignored -> log.info("Persisted ComfyUI promptId {} for image {}", promptId, imageId),
+                err -> log.warn("Failed to persist ComfyUI promptId for image {}: {}", imageId, err.getMessage()));
     }
 
-    private Uni<Void> markInitialPortraitFailed(String imageId, String reason) {
+    private Uni<Void> markGenerationFailed(String imageId, String reason) {
         String updateQuery = """
             UPDATE generated_image
             SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'failed', '$.failReason', ?)
             WHERE imageId = ?
+              AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.status')), 'pending')
+                  NOT IN ('complete', 'failed', 'cancelled')
             """;
         return pool.preparedQuery(updateQuery)
             .execute(Tuple.tuple()
                 .addValue(reason != null ? reason : "queue rejection")
                 .addValue(imageId))
             .replaceWithVoid()
-            .invoke(ignored -> log.info("Marked auto portrait {} as failed: {}", imageId, reason))
-            .onFailure().invoke(err -> log.error("Failed to mark auto portrait {} as failed: {}", imageId, err.getMessage()));
+            .invoke(ignored -> log.info("Marked image {} as failed: {}", imageId, reason))
+            .onFailure().invoke(err -> log.error("Failed to mark image {} as failed: {}", imageId, err.getMessage()));
     }
 
     /**
-     * Startup reconciliation of portrait rows a previous process left
-     * `pending`: a row whose metadata records a ComfyUI prompt id is
-     * re-adopted by the queue manager, so the sweep completes it from
-     * ComfyUI's /history (ComfyUI itself keeps running across backend
-     * restarts). A row with no prompt id was lost between the row insert and
-     * the /prompt callback and is failed with an explicit reason instead of
-     * sitting `pending` forever.
+     * Startup reconciliation of image rows a previous process left in
+     * flight (chat images and portraits alike). A row whose metadata records
+     * a ComfyUI prompt id is re-adopted by the queue manager, so the sweep
+     * completes it from ComfyUI's /history (ComfyUI keeps running across
+     * backend restarts). A row with no prompt id never reached ComfyUI and is
+     * failed with an explicit reason. Cancelled, failed, and complete rows are
+     * left alone.
      */
     public Uni<Void> reconcileStalePortraits() {
         if (!config.isComfyuiEnabled()) {
             return Uni.createFrom().voidItem();
         }
         String query = """
-            SELECT imageId, characterId, metadata FROM generated_image
+            SELECT imageId, conversationId, characterId, metadata FROM generated_image
             WHERE filePath LIKE 'pending/%'
             AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.status')), 'pending')
-                NOT IN ('complete', 'failed')
+                NOT IN ('complete', 'failed', 'cancelled')
             """;
         return pool.preparedQuery(query)
             .execute(Tuple.tuple())
@@ -564,40 +630,34 @@ public class ImageGenerationService {
                 if (rows.size() == 0) {
                     return Uni.createFrom().<Void>voidItem();
                 }
-                log.info("Reconciling {} stale pending portrait row(s) after restart", rows.size());
+                log.info("Reconciling {} in-flight image row(s) after restart", rows.size());
                 List<Uni<Void>> updates = new ArrayList<>();
                 for (Row row : rows) {
                     String imageId = row.getString("imageId");
-                    String characterId = row.getString("characterId");
                     JsonObject metadata = ServiceHelper.safeGetJsonObject(row, "metadata");
                     String promptId = metadata != null ? metadata.getString("promptId") : null;
                     try {
                         if (promptId != null && !promptId.isBlank()) {
-                            queueManager.adoptInFlightJob(imageId, promptId, null, characterId);
-                            log.info("Re-adopted in-flight auto portrait {} (prompt {})", imageId, promptId);
+                            queueManager.adoptInFlightJob(imageId, promptId,
+                                row.getString("conversationId"), row.getString("characterId"));
                         } else {
-                            log.info("Marking stale auto portrait {} failed (no prompt id recorded)", imageId);
-                            // Collected and chained below — NOT fire-and-forget:
-                            // a swallowed subscribe here would leave the row
-                            // pending with no trace (observed in the 15:01
-                            // startup, where four mark-failed subscribes
-                            // completed silently without logging anything).
-                            updates.add(markInitialPortraitFailed(imageId,
+                            log.info("Marking stale image {} failed (no prompt id recorded)", imageId);
+                            updates.add(markGenerationFailed(imageId,
                                 "lost in backend restart: ComfyUI prompt id was never recorded"));
                         }
                     } catch (RuntimeException e) {
-                        log.warn("Stale portrait reconciliation skipped row {}: {}", imageId, e.getMessage());
+                        log.warn("Stale image reconciliation skipped row {}: {}", imageId, e.getMessage());
                     }
                 }
-                // Sequential so the reactive pool is not flooded and every
-                // update's success/failure is visible on the returned Uni.
+                // Sequential so the pool is not flooded and every update's
+                // outcome surfaces on the returned Uni.
                 return updates.stream()
                     .reduce(Uni.createFrom().<Void>voidItem(),
                         (acc, update) -> acc.chain(ignored -> update),
                         (a, b) -> a);
             })
             .onFailure().invoke(err ->
-                log.error("Stale portrait reconciliation failed: {}", err.getMessage()));
+                log.error("Stale image reconciliation failed: {}", err.getMessage()));
     }
 
     /** Upload reference images sequentially; returns the ComfyUI file names in order. */
@@ -629,7 +689,7 @@ public class ImageGenerationService {
         String mode = modeNameFor(job.width, job.height);
         if (mode != null) base = modes.getString(mode + "Prompt");
         if (base == null) base = templatePromptText(job.template);
-        String text = com.eonmux.chatllm.comfyui.ComfyUIWorkflowBuilder.fillPromptSlots(base, job.worldState);
+        String text = ComfyUIWorkflowBuilder.fillPromptSlots(base, job.worldState);
         if (job.prompt != null && !job.prompt.isBlank() && !text.contains(job.prompt.trim())) {
             text = text + " " + job.prompt.trim();
         }

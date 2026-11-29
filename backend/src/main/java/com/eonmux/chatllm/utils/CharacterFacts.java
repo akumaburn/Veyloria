@@ -18,7 +18,7 @@ public final class CharacterFacts {
 
     /** Physical profile fields, in the order they are shown to an agent. */
     public static JsonObject profile(String gender, Integer ageYears, String height,
-                                     String build, String hair, String eyes) {
+                                     String build, String hair, String eyes, String nationality) {
         JsonObject profile = new JsonObject();
         putText(profile, "gender", gender);
         if (ageYears != null && ageYears >= 0) profile.put("ageYears", ageYears);
@@ -26,6 +26,7 @@ public final class CharacterFacts {
         putText(profile, "build", build);
         putText(profile, "hair", hair);
         putText(profile, "eyes", eyes);
+        putText(profile, "nationality", nationality);
         return profile;
     }
 
@@ -44,7 +45,7 @@ public final class CharacterFacts {
 
     /**
      * A compact line such as
-     * {@code gender Woman; age 19; height 5 ft 8 in; build Lean; hair Dark brown; eyes Gray}.
+     * {@code gender Woman; age 19; height 5 ft 8 in; build Lean; hair Dark brown; eyes Gray; nationality Japanese}.
      * Empty fields are omitted, so a partial profile stays honest.
      */
     public static String describeProfile(JsonObject profile) {
@@ -62,6 +63,8 @@ public final class CharacterFacts {
         if (hair != null) parts.add("hair " + hair);
         String eyes = text(profile, "eyes");
         if (eyes != null) parts.add("eyes " + eyes);
+        String nationality = text(profile, "nationality");
+        if (nationality != null) parts.add("nationality " + nationality);
         return String.join("; ", parts);
     }
 

@@ -8,6 +8,7 @@ import com.eonmux.chatllm.models.inputs.RosterMemberInput;
 import com.eonmux.chatllm.models.inputs.RosterRelationshipInput;
 import com.eonmux.chatllm.utils.AffinityRules;
 import com.eonmux.chatllm.utils.AlignmentRules;
+import com.eonmux.chatllm.utils.CharacterProfileLimits;
 import com.eonmux.chatllm.utils.CharacterRosterGenerator;
 import io.vertx.core.Vertx;
 import io.vertx.core.eventbus.DeliveryOptions;
@@ -36,12 +37,15 @@ public class CharacterRosterResolver {
     @Inject com.eonmux.chatllm.services.ImageGenerationService imageGenerationService;
 
     /**
-     * Generate a cast for a setting. With {@code templateId}, the user's own
-     * story template supplies the world: its world state, rules, and
-     * suggested archetypes are appended server-side (they are @Ignore on the
-     * client type), so the user picks a template instead of retyping its
-     * setting. The prompt may then be blank; the template block grounds the
-     * cast, and any extra user text is layered on top.
+     * Generate a cast for a setting. The user's own text is capped at
+     * {@link CharacterRosterGenerator#MAX_USER_PROMPT_CHARS}. With
+     * {@code templateId}, the user's story template supplies the world: its
+     * world state, rules, and suggested archetypes are appended server-side
+     * (they are @Ignore on the client type), so the user picks a template
+     * instead of retyping its setting. The prompt may then be blank; the
+     * template block grounds the cast, any extra user text is layered on
+     * top, and the block is trimmed so the whole context stays within
+     * {@link CharacterRosterGenerator#MAX_CONTEXT_CHARS}.
      */
     @Mutation
     public @NonNull CompletableFuture<List<@NonNull CharacterDraft>> generateCharacterRoster(
@@ -50,16 +54,17 @@ public class CharacterRosterResolver {
         var auth = graphQLAuthContext.requireAuth();
         UUID owner = auth.getUserId();
         String userPrompt = prompt == null ? "" : prompt.strip();
-        if (templateId != null && !templateId.isBlank()) {
+        boolean templated = templateId != null && !templateId.isBlank();
+        try { CharacterRosterGenerator.validateUserPrompt(userPrompt, templated); }
+        catch (IllegalArgumentException error) { throw new GraphQLException(error.getMessage()); }
+        if (templated) {
             return templateContext(templateId.strip(), owner)
                     .thenCompose(block -> {
-                        String effective = userPrompt.isEmpty() ? block : userPrompt + "\n\n" + block;
+                        String effective = CharacterRosterGenerator.composeContext(userPrompt, block);
                         try {
                             CharacterRosterGenerator.validateRequest(effective, count);
                         } catch (IllegalArgumentException error) {
-                            CompletableFuture<List<@NonNull CharacterDraft>> failed = new CompletableFuture<>();
-                            failed.completeExceptionally(new GraphQLException(error.getMessage()));
-                            return failed;
+                            return CompletableFuture.failedFuture(new GraphQLException(error.getMessage()));
                         }
                         return sendRosterRequest(effective, count, owner);
                     });
@@ -242,19 +247,35 @@ public class CharacterRosterResolver {
                         .map(characters))
                 .map(saved -> {
                     vertx.eventBus().publish("user:" + auth.getUserId() + ":characters:updated", new JsonObject().put("rosterSize", saved.size()));
-                    // AI roster members saved without an avatar get their first
-                    // portrait queued behind the response: nonblocking, and a
-                    // no-op when ComfyUI is off or a portrait is already in
-                    // flight for the member.
-                    for (Character member : saved) {
-                        if (member.getAvatar() != null && !member.getAvatar().isBlank()) continue;
-                        imageGenerationService.queueInitialPortrait(member.getId().toString())
-                            .subscribe().with(
-                                ignored -> {},
-                                err -> log.error("Auto portrait for roster member {} failed: {}", member.getId(), err.getMessage()));
-                    }
                     return saved;
-                }).toCompletionStage().toCompletableFuture();
+                })
+                .toCompletionStage().toCompletableFuture()
+                .thenCompose(this::queueInitialPortraits);
+    }
+
+    /**
+     * Queue the first portrait of every saved member without an avatar and
+     * report each member's resulting portraitStatus, so the client shows the
+     * render spinner straight away. A member whose portrait cannot be queued
+     * reports "none"; the roster itself is already committed.
+     */
+    private CompletableFuture<List<@NonNull Character>> queueInitialPortraits(List<Character> saved) {
+        List<io.smallrye.mutiny.Uni<String>> attempts = new ArrayList<>();
+        for (Character member : saved) {
+            if (member.getAvatar() != null && !member.getAvatar().isBlank()) {
+                attempts.add(io.smallrye.mutiny.Uni.createFrom().item(PortraitStatus.NONE));
+                continue;
+            }
+            String memberId = member.getId().toString();
+            attempts.add(PortraitStatus.fromQueueAttempt(
+                    () -> imageGenerationService.queueInitialPortrait(memberId), memberId));
+        }
+        return io.smallrye.mutiny.Uni.join().all(attempts).andCollectFailures()
+                .map(statuses -> {
+                    for (int i = 0; i < saved.size(); i++) saved.get(i).setPortraitStatus(statuses.get(i));
+                    return saved;
+                })
+                .subscribeAsCompletionStage();
     }
 
     private static int[] alignment(Integer lawfulness, Integer goodness) throws GraphQLException {
@@ -363,11 +384,11 @@ public class CharacterRosterResolver {
         return Character.builder().id(UUID.randomUUID()).ownerId(ownerId)
                 .name(data.getString("name")).description(text(data, "description")).systemPrompt(text(data, "systemPrompt"))
                 .personality(text(data, "personality")).appearance(text(data, "appearance"))
-                .gender(text(data, "gender")).pronouns(text(data, "pronouns"))
-                .ageYears(optionalInteger(data, "ageYears", 0, 1_000_000))
-                .height(text(data, "height")).build(text(data, "build"))
-                .hair(text(data, "hair")).eyes(text(data, "eyes"))
-                .nationality(text(data, "nationality"))
+                .gender(profileText(data, "gender")).pronouns(profileText(data, "pronouns"))
+                .ageYears(optionalInteger(data, "ageYears", CharacterProfileLimits.AGE_MIN, CharacterProfileLimits.AGE_MAX))
+                .height(profileText(data, "height")).build(profileText(data, "build"))
+                .hair(profileText(data, "hair")).eyes(profileText(data, "eyes"))
+                .nationality(profileText(data, "nationality"))
                 .strength(attribute(data, "strength")).dexterity(attribute(data, "dexterity"))
                 .constitution(attribute(data, "constitution")).intelligence(attribute(data, "intelligence"))
                 .wisdom(attribute(data, "wisdom")).charisma(attribute(data, "charisma"))
@@ -391,7 +412,15 @@ public class CharacterRosterResolver {
     }
 
     private static Integer attribute(JsonObject data, String field) {
-        return optionalInteger(data, field, 1, 20);
+        return optionalInteger(data, field, CharacterProfileLimits.ATTRIBUTE_MIN, CharacterProfileLimits.ATTRIBUTE_MAX);
+    }
+
+    /**
+     * Roster members are generated drafts, so profile text is cut to its
+     * column width rather than rejected; null when absent or blank.
+     */
+    private static String profileText(JsonObject data, String field) {
+        return CharacterProfileLimits.fitGenerated(field, data.getString(field));
     }
 
     private static String text(JsonObject data, String field) { return Objects.toString(data.getString(field), ""); }

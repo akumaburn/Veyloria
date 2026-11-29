@@ -16,7 +16,9 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import org.eclipse.microprofile.graphql.GraphQLException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -25,9 +27,9 @@ import static org.mockito.Mockito.*;
 
 /**
  * regeneratePortrait: the owner re-renders a character's avatar on top of
- * the existing one; non-owners and missing characters are rejected before
- * anything is queued; a queueing failure degrades to a logged error because
- * the mutation is nonblocking by contract.
+ * the existing one and gets the character back as "queued"; non-owners,
+ * missing characters, and malformed ids are rejected before anything is
+ * queued; a refusal from the image service surfaces as a GraphQL error.
  */
 class RegeneratePortraitMutationTest {
     MutationResolver resolver;
@@ -73,16 +75,22 @@ class RegeneratePortraitMutationTest {
         return resolver.regeneratePortrait(characterUuid).get(2, TimeUnit.SECONDS);
     }
 
-    @Test void ownerRegeneratesAndGetsTheCharacterBack() throws Exception {
+    private GraphQLException failure(UUID caller) {
+        ExecutionException error = assertThrows(ExecutionException.class, () -> regenerate(caller));
+        return assertInstanceOf(GraphQLException.class, error.getCause());
+    }
+
+    @Test void ownerRegeneratesAndGetsTheCharacterBackQueued() throws Exception {
         Character result = regenerate(owner);
 
         assertEquals("Aria", result.getName());
+        assertEquals("queued", result.getPortraitStatus());
         verify(resolver.imageGenerationService, times(1))
                 .regeneratePortrait(characterUuid);
     }
 
     @Test void nonOwnerIsRejectedBeforeQueuing() {
-        assertThrows(Exception.class, () -> regenerate(stranger));
+        failure(stranger);
         verify(resolver.imageGenerationService, never()).regeneratePortrait(anyString());
     }
 
@@ -99,11 +107,27 @@ class RegeneratePortraitMutationTest {
         verify(resolver.imageGenerationService, never()).regeneratePortrait(anyString());
     }
 
-    @Test void queueingFailureDegradesWithoutFailingTheMutation() throws Exception {
-        when(resolver.imageGenerationService.regeneratePortrait(anyString()))
-                .thenReturn(Uni.createFrom().failure(new IllegalStateException("ComfyUI down")));
+    @Test void malformedIdIsAGraphQLErrorNotAnException() {
+        ExecutionException error = assertThrows(ExecutionException.class,
+                () -> resolver.regeneratePortrait("not-a-uuid").get(2, TimeUnit.SECONDS));
+        assertInstanceOf(GraphQLException.class, error.getCause());
+        assertEquals("Invalid character id.", error.getCause().getMessage());
+        verifyNoInteractions(resolver.imageGenerationService);
+    }
 
-        assertDoesNotThrow(() -> regenerate(owner));
-        verify(resolver.imageGenerationService, times(1)).regeneratePortrait(characterUuid);
+    @Test void aServiceRefusalSurfacesWithItsMessage() {
+        when(resolver.imageGenerationService.regeneratePortrait(anyString()))
+                .thenReturn(Uni.createFrom().failure(new IllegalStateException("A portrait is already rendering.")));
+        assertEquals("A portrait is already rendering.", failure(owner).getMessage());
+
+        when(resolver.imageGenerationService.regeneratePortrait(anyString()))
+                .thenReturn(Uni.createFrom().failure(new IllegalArgumentException("Character not found.")));
+        assertEquals("Character not found.", failure(owner).getMessage());
+    }
+
+    @Test void anUnexpectedQueueFailureIsReportedGenerically() {
+        when(resolver.imageGenerationService.regeneratePortrait(anyString()))
+                .thenReturn(Uni.createFrom().failure(new RuntimeException("socket reset")));
+        assertEquals("The portrait could not be queued. Please try again.", failure(owner).getMessage());
     }
 }

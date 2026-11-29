@@ -50,7 +50,6 @@ class InventoryServiceDatabaseTest {
             assertTrue(match.find(), name);
             sql(match.group());
         }
-        sql("ALTER TABLE `character` ADD COLUMN gender VARCHAR(100), ADD COLUMN pronouns VARCHAR(40), ADD COLUMN ageYears INT");
     }
     @AfterAll static void stop() { if (workers != null) workers.shutdownNow(); if (service != null && service.pool != null) service.pool.closeAndAwait(); if (vertx != null) vertx.closeAndAwait(); if (mysql != null) mysql.stop(); }
     static String id() { return UUID.randomUUID().toString(); }

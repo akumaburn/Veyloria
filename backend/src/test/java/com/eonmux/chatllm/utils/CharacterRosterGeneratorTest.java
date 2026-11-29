@@ -95,7 +95,28 @@ class CharacterRosterGeneratorTest {
         assertThrows(IllegalArgumentException.class, () -> CharacterRosterGenerator.parse(json(missing), CONTEXT, 2));
         for (int count : new int[]{1, 13}) assertThrows(IllegalArgumentException.class, () -> CharacterRosterGenerator.prompt(CONTEXT, count));
         assertThrows(IllegalArgumentException.class, () -> CharacterRosterGenerator.prompt("short", 2));
-        assertThrows(IllegalArgumentException.class, () -> CharacterRosterGenerator.prompt("x".repeat(6001), 2));
+        assertThrows(IllegalArgumentException.class, () -> CharacterRosterGenerator.prompt("x".repeat(12001), 2));
+    }
+
+    @Test void theUserSettingIsCappedAndMayBeBlankOnlyWithATemplate() {
+        assertThrows(IllegalArgumentException.class, () -> CharacterRosterGenerator.validateUserPrompt("x".repeat(6001), true));
+        assertThrows(IllegalArgumentException.class, () -> CharacterRosterGenerator.validateUserPrompt("x".repeat(6001), false));
+        assertThrows(IllegalArgumentException.class, () -> CharacterRosterGenerator.validateUserPrompt("", false));
+        assertDoesNotThrow(() -> CharacterRosterGenerator.validateUserPrompt("", true));
+        assertDoesNotThrow(() -> CharacterRosterGenerator.validateUserPrompt("x".repeat(6000), false));
+    }
+
+    @Test void aTemplateBlockIsTrimmedToTheContextLeftByTheUsersText() {
+        String user = "u".repeat(6000);
+        String context = CharacterRosterGenerator.composeContext(user, "t".repeat(9000));
+        assertEquals(CharacterRosterGenerator.MAX_CONTEXT_CHARS, context.length());
+        assertTrue(context.startsWith(user + "\n\n"));
+        assertDoesNotThrow(() -> CharacterRosterGenerator.validateRequest(context, 3));
+
+        String templateOnly = CharacterRosterGenerator.composeContext("", "t".repeat(20000));
+        assertEquals(CharacterRosterGenerator.MAX_CONTEXT_CHARS, templateOnly.length());
+        assertEquals("short user text\n\nTemplate", CharacterRosterGenerator.composeContext(" short user text ", "Template"));
+        assertEquals("only user", CharacterRosterGenerator.composeContext("only user", null));
     }
     @Test void indexedConnectionsResolveToTheActualGeneratedNamesAndSchemaFixesTheCount() {
         JsonArray cast = cast(12);
@@ -152,6 +173,7 @@ class CharacterRosterGeneratorTest {
         JsonObject subject = cast.getJsonObject(0)
                 .put("gender", "Woman").put("height", "5 ft 6 in").put("build", "Slight")
                 .put("hair", "Red, braided").put("eyes", "Green")
+                .put("nationality", "Elvish (Silvermoon) " + "x".repeat(200))
                 .put("strength", 25).put("dexterity", "14").put("constitution", 11)
                 .put("intelligence", 15).put("wisdom", 12).put("charisma", 9);
 
@@ -162,7 +184,9 @@ class CharacterRosterGeneratorTest {
         assertEquals("Slight", parsed.getString("build"));
         assertEquals("Red, braided", parsed.getString("hair"));
         assertEquals("Green", parsed.getString("eyes"));
-        assertEquals(18, parsed.getInteger("strength"));
+        assertEquals(80, parsed.getString("nationality").length());
+        assertTrue(parsed.getString("nationality").startsWith("Elvish (Silvermoon)"));
+        assertEquals(20, parsed.getInteger("strength"));
         assertEquals(14, parsed.getInteger("dexterity"));
         assertEquals(9, parsed.getInteger("charisma"));
         assertTrue(parsed.getString("systemPrompt").contains("gender Woman"));
@@ -174,12 +198,15 @@ class CharacterRosterGeneratorTest {
                 .getJsonObject("items");
         JsonArray required = member.getJsonArray("required");
         for (String field : new String[]{"gender", "pronouns", "ageYears", "height", "build", "hair", "eyes",
-                "strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"}) {
+                "nationality", "strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"}) {
             assertTrue(required.contains(field), field + " must be required");
         }
         JsonObject strength = member.getJsonObject("properties").getJsonObject("strength");
-        assertEquals(3, strength.getInteger("minimum"));
-        assertEquals(18, strength.getInteger("maximum"));
+        assertEquals(1, strength.getInteger("minimum"));
+        assertEquals(20, strength.getInteger("maximum"));
+        JsonObject properties = member.getJsonObject("properties");
+        CharacterProfileLimits.TEXT_FIELD_MAX.forEach((field, max) ->
+                assertEquals(max, properties.getJsonObject(field).getInteger("maxLength"), field));
     }
 
     @Test void identityFieldsDriveThePortableCastSummary() {

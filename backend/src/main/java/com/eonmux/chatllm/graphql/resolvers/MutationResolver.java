@@ -30,6 +30,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.graphql.GraphQLApi;
 import org.eclipse.microprofile.graphql.GraphQLException;
+import com.eonmux.chatllm.utils.CharacterProfileLimits;
+import io.smallrye.mutiny.Uni;
 import org.eclipse.microprofile.graphql.Mutation;
 import org.eclipse.microprofile.graphql.Name;
 
@@ -1323,24 +1325,6 @@ public class MutationResolver {
         return points;
     }
 
-    /** Age is optional, but a supplied age must be a plausible year count. */
-    private static Integer optionalAge(Object value) {
-        if (value == null) return null;
-        int years = ((Number) value).intValue();
-        if (years < 0 || years > 1_000_000)
-            throw new IllegalArgumentException("Age must be between 0 and 1,000,000 years.");
-        return years;
-    }
-
-    /** Base attributes use the same 1-20 scale the character card displays. */
-    private static Integer optionalAttribute(Object value, String label) {
-        if (value == null) return null;
-        int score = ((Number) value).intValue();
-        if (score < 1 || score > 20)
-            throw new IllegalArgumentException(label + " must be between 1 and 20.");
-        return score;
-    }
-
     /**
      * Create a character.
      */
@@ -1368,21 +1352,39 @@ public class MutationResolver {
         // Optional starting alignment. Validated before the row is written.
         Integer lawfulness = input.get("lawfulness") != null ? ((Number) input.get("lawfulness")).intValue() : null;
         Integer goodness = input.get("goodness") != null ? ((Number) input.get("goodness")).intValue() : null;
-        if (lawfulness != null) com.eonmux.chatllm.utils.AlignmentRules.validatePoints(lawfulness);
-        if (goodness != null) com.eonmux.chatllm.utils.AlignmentRules.validatePoints(goodness);
+
+        // Every bounded field is checked before the insert so an out-of-range
+        // value surfaces as a GraphQL error instead of a column overflow.
+        Integer ageYears;
+        Integer strength;
+        Integer dexterity;
+        Integer constitution;
+        Integer intelligence;
+        Integer wisdom;
+        Integer charisma;
+        int affinityToUser;
+        int affinityFromUser;
+        try {
+            if (lawfulness != null) com.eonmux.chatllm.utils.AlignmentRules.validatePoints(lawfulness);
+            if (goodness != null) com.eonmux.chatllm.utils.AlignmentRules.validatePoints(goodness);
+            CharacterProfileLimits.validateInput(input);
+            ageYears = CharacterProfileLimits.requireAgeInRange(input.get("ageYears"));
+            strength = CharacterProfileLimits.requireAttributeInRange(input.get("strength"), "strength");
+            dexterity = CharacterProfileLimits.requireAttributeInRange(input.get("dexterity"), "dexterity");
+            constitution = CharacterProfileLimits.requireAttributeInRange(input.get("constitution"), "constitution");
+            intelligence = CharacterProfileLimits.requireAttributeInRange(input.get("intelligence"), "intelligence");
+            wisdom = CharacterProfileLimits.requireAttributeInRange(input.get("wisdom"), "wisdom");
+            charisma = CharacterProfileLimits.requireAttributeInRange(input.get("charisma"), "charisma");
+            affinityToUser = initialAffinity(input.get("initialAffinityToUser"), "character");
+            affinityFromUser = initialAffinity(input.get("initialAffinityFromUser"), "user");
+        } catch (IllegalArgumentException invalid) {
+            return CompletableFuture.failedFuture(new GraphQLException(invalid.getMessage()));
+        }
 
         Object tagsVal = input.get("tags");
         String tagsValue = tagsVal == null ? null
             : (tagsVal instanceof List<?> ? new io.vertx.core.json.JsonArray((List<?>) tagsVal).encode()
             : tagsVal.toString());
-
-        Integer ageYears = optionalAge(input.get("ageYears"));
-        Integer strength = optionalAttribute(input.get("strength"), "Strength");
-        Integer dexterity = optionalAttribute(input.get("dexterity"), "Dexterity");
-        Integer constitution = optionalAttribute(input.get("constitution"), "Constitution");
-        Integer intelligence = optionalAttribute(input.get("intelligence"), "Intelligence");
-        Integer wisdom = optionalAttribute(input.get("wisdom"), "Wisdom");
-        Integer charisma = optionalAttribute(input.get("charisma"), "Charisma");
 
         String insertQuery = """
             INSERT INTO `character` (characterUUID, name, description, systemPrompt, appearance,
@@ -1440,8 +1442,8 @@ public class MutationResolver {
                 .addValue(auth.getUserId().toString())
                 .addValue(now)
                 .addValue(now)
-                .addValue(initialAffinity(input.get("initialAffinityToUser"), "character"))
-                .addValue(initialAffinity(input.get("initialAffinityFromUser"), "user")))
+                .addValue(affinityToUser)
+                .addValue(affinityFromUser))
             .onSuccess(v -> {
                 Character character = Character.builder()
                     .id(characterId)
@@ -1481,8 +1483,8 @@ public class MutationResolver {
                     .repeatPenalty(repeatPenalty)
                     .category(category)
                     .ownerId(auth.getUserId())
-                    .initialAffinityToUser(initialAffinity(input.get("initialAffinityToUser"), "character"))
-                    .initialAffinityFromUser(initialAffinity(input.get("initialAffinityFromUser"), "user"))
+                    .initialAffinityToUser(affinityToUser)
+                    .initialAffinityFromUser(affinityFromUser)
                     .createdAt(now.toString())
                     .updatedAt(now.toString())
                     .build();
@@ -1495,21 +1497,25 @@ public class MutationResolver {
                             .put("name", input.get("name"))
                             .put("description", input.get("description") != null ? input.get("description") : "")
                             .put("systemPrompt", input.get("systemPrompt") != null ? input.get("systemPrompt") : ""));
-                    // The generate modal persists through this mutation: the
-                    // generateCharacter mutation itself only returns an in-memory
-                    // draft, so AI-generated characters reach the database here.
-                    // Queue their first portrait behind the save; nonblocking,
-                    // and queueInitialPortrait skips when an avatar is set or a
-                    // portrait is already in flight.
+                    // The generate modal persists through this mutation (the
+                    // generateCharacter mutation only returns an in-memory
+                    // draft) and marks its saves with the "generated" category.
+                    // Such a character without an avatar gets its first
+                    // portrait queued before the response, so the returned
+                    // portraitStatus drives the client's progress spinner.
                     String avatar = input.get("avatar") != null ? (String) input.get("avatar") : null;
-                    if ("generated".equals(category) && (avatar == null || avatar.isBlank())) {
-                        imageGenerationService.queueInitialPortrait(characterId.toString())
-                            .subscribe().with(
-                                ignored -> {},
-                                err -> log.warn("Auto portrait for new character {} failed: {}",
-                                    characterId, err.getMessage()));
+                    if (!"generated".equals(category) || (avatar != null && !avatar.isBlank())) {
+                        character.setPortraitStatus(PortraitStatus.NONE);
+                        future.complete(character);
+                        return;
                     }
-                    future.complete(character);
+                    PortraitStatus.fromQueueAttempt(
+                            () -> imageGenerationService.queueInitialPortrait(characterId.toString()),
+                            characterId.toString())
+                        .subscribe().with(status -> {
+                            character.setPortraitStatus(status);
+                            future.complete(character);
+                        }, future::completeExceptionally);
                 };
                 if (lawfulness == null && goodness == null) {
                     saved.run();
@@ -2078,6 +2084,16 @@ public class MutationResolver {
         UUID characterId = UUID.fromString(id);
         Map<String, Object> input = com.eonmux.chatllm.graphql.GraphQLInputs.suppliedInput(inputObj, graphqlInputContext);
 
+        // Bounded fields are checked up front so an out-of-range value
+        // surfaces as a GraphQL error instead of a column overflow.
+        try {
+            CharacterProfileLimits.validateInput(input);
+            initialAffinity(input.get("initialAffinityToUser"), "character");
+            initialAffinity(input.get("initialAffinityFromUser"), "user");
+        } catch (IllegalArgumentException invalid) {
+            return CompletableFuture.failedFuture(new GraphQLException(invalid.getMessage()));
+        }
+
         CompletableFuture<Character> future = new CompletableFuture<>();
 
         // Build update query
@@ -2118,7 +2134,7 @@ public class MutationResolver {
         }
         if (input.containsKey("ageYears")) {
             setClauses.add("ageYears = ?");
-            params.add(optionalAge(input.get("ageYears")));
+            params.add(CharacterProfileLimits.requireAgeInRange(input.get("ageYears")));
         }
         if (input.containsKey("height")) {
             setClauses.add("height = ?");
@@ -2143,8 +2159,7 @@ public class MutationResolver {
         for (String attribute : List.of("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")) {
             if (input.containsKey(attribute)) {
                 setClauses.add(attribute + " = ?");
-                params.add(optionalAttribute(input.get(attribute),
-                        attribute.substring(0, 1).toUpperCase() + attribute.substring(1)));
+                params.add(CharacterProfileLimits.requireAttributeInRange(input.get(attribute), attribute));
             }
         }
         if (input.containsKey("likes")) {
@@ -2264,36 +2279,59 @@ public class MutationResolver {
     }
 
     /**
-     * Re-render a character's portrait on top of the existing avatar. The
-     * owner may always regenerate, even for public characters: rendering
-     * mutates the owner's assets. Nonblocking like every auto-portrait call
-     * site — queueing degrades to a logged error, and the completion consumer
-     * swaps the avatar when the new sheet finishes.
+     * Re-render a character's portrait on top of the existing avatar. Only
+     * the owner may regenerate, even for public characters: rendering
+     * mutates the owner's assets. The mutation resolves once the job is
+     * queued and returns the character with portraitStatus "queued"; the
+     * completion consumer swaps the avatar when the new sheet finishes. A
+     * refusal from the image service (rendering disabled, a portrait already
+     * in flight, no such character) surfaces as a GraphQL error.
      * Schema: regeneratePortrait(id: ID!): Character!
      */
     @Mutation
     public CompletableFuture<Character> regeneratePortrait(@Name("id") String id) {
         AuthContext auth = graphQLAuthContext.requireAuth();
 
-        UUID characterId = UUID.fromString(id);
+        UUID characterId;
+        try {
+            characterId = UUID.fromString(id);
+        } catch (IllegalArgumentException | NullPointerException malformed) {
+            return CompletableFuture.failedFuture(new GraphQLException("Invalid character id."));
+        }
         CompletableFuture<Character> future = new CompletableFuture<>();
 
         getCharacterByIdForUser(characterId, auth.getUserId())
             .onSuccess(character -> {
                 if (!com.eonmux.chatllm.utils.ServiceHelper.isOwner(character.getOwnerId(), auth.getUserId().toString())) {
-                    future.completeExceptionally(new RuntimeException("Access denied"));
+                    future.completeExceptionally(new GraphQLException("Only the character's owner can regenerate its portrait."));
                     return;
                 }
-                imageGenerationService.regeneratePortrait(characterId.toString())
+                Uni.createFrom().deferred(() -> imageGenerationService.regeneratePortrait(characterId.toString()))
                     .subscribe().with(
-                        ignored -> {},
-                        err -> log.warn("Portrait regeneration for character {} failed: {}",
-                            characterId, err.getMessage()));
-                future.complete(character);
+                        queued -> {
+                            character.setPortraitStatus(PortraitStatus.QUEUED);
+                            character.setPortraitError(null);
+                            character.setPortraitProgress(null);
+                            future.complete(character);
+                        },
+                        error -> future.completeExceptionally(regenerationError(characterId, error)));
             })
             .onFailure(future::completeExceptionally);
 
         return future;
+    }
+
+    /**
+     * The image service refuses a regeneration with an IllegalState- or
+     * IllegalArgumentException whose message is meant for the user; any
+     * other failure is logged and reported generically.
+     */
+    private static GraphQLException regenerationError(UUID characterId, Throwable error) {
+        if (error instanceof IllegalStateException || error instanceof IllegalArgumentException) {
+            return new GraphQLException(error.getMessage());
+        }
+        log.error("Portrait regeneration for character {} could not be queued", characterId, error);
+        return new GraphQLException("The portrait could not be queued. Please try again.");
     }
 
     /**
@@ -2710,7 +2748,6 @@ public class MutationResolver {
         character.setBuild(row.getString("build"));
         character.setHair(row.getString("hair"));
         character.setEyes(row.getString("eyes"));
-        character.setNationality(row.getString("nationality"));
         character.setNationality(row.getString("nationality"));
         character.setStrength(row.getInteger("strength"));
         character.setDexterity(row.getInteger("dexterity"));
@@ -3534,16 +3571,23 @@ public class MutationResolver {
     public CompletableFuture<Character> cloneCharacter(@Name("id") String id, @Name("name") String newName) {
         AuthContext auth = graphQLAuthContext.requireAuth();
 
-        UUID sourceId = UUID.fromString(id);
+        UUID sourceId;
+        try {
+            sourceId = UUID.fromString(id);
+        } catch (IllegalArgumentException e) {
+            return CompletableFuture.failedFuture(new GraphQLException("Invalid character id."));
+        }
         CompletableFuture<Character> future = new CompletableFuture<>();
 
-        // Get source character
-        String getQuery = "SELECT * FROM `character` WHERE characterUUID = ?";
+        // Only a character the caller may read can be copied: their own, a public
+        // one, or a built-in default.
+        String getQuery = "SELECT * FROM `character` WHERE characterUUID = ? "
+            + "AND (ownerId = ? OR isPublic = TRUE OR isDefault = TRUE)";
         mysqlPool.preparedQuery(getQuery)
-            .execute(Tuple.of(sourceId.toString()))
+            .execute(Tuple.of(sourceId.toString(), auth.getUserId().toString()))
             .compose(rows -> {
                 if (rows.size() == 0) {
-                    return Future.failedFuture(new RuntimeException("Character not found"));
+                    return Future.failedFuture(new GraphQLException("Character not found"));
                 }
 
                 Row source = rows.iterator().next();
@@ -3552,13 +3596,13 @@ public class MutationResolver {
 
                 String insertQuery = """
                     INSERT INTO `character` (characterUUID, name, description, systemPrompt, appearance,
-                                              personality, gender, pronouns, ageYears, height, build, hair, eyes,
+                                              personality, gender, pronouns, ageYears, height, build, hair, eyes, nationality,
                                               strength, dexterity, constitution, intelligence, wisdom, charisma,
                                               likes, dislikes, backstory, goals,
                                               greeting, examples, avatar, isDefault, isPublic,
                                               temperature, maxTokens, topP, topK, repeatPenalty,
                                               ownerId, createdAt, updatedAt)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """;
 
                 return mysqlPool.preparedQuery(insertQuery)
@@ -3576,6 +3620,7 @@ public class MutationResolver {
                         .addValue(source.getString("build"))
                         .addValue(source.getString("hair"))
                         .addValue(source.getString("eyes"))
+                        .addValue(source.getString("nationality"))
                         .addValue(source.getInteger("strength"))
                         .addValue(source.getInteger("dexterity"))
                         .addValue(source.getInteger("constitution"))

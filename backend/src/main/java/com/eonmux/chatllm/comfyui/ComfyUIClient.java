@@ -13,9 +13,12 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 
 @ApplicationScoped
 @Slf4j
@@ -28,8 +31,8 @@ public class ComfyUIClient {
     // Scheduler for onTimeout(...).on(scheduler) — the Mutiny request wrapper
     // exposes no per-request send timeout, so request hangs are capped at the
     // Uni level (Mutiny 3: onTimeout(Duration).on(ScheduledExecutorService)).
-    private final java.util.concurrent.ScheduledExecutorService timeoutPool =
-        java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+    private final ScheduledExecutorService timeoutPool =
+        Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "comfyui-timeout");
             t.setDaemon(true);
             return t;
@@ -40,11 +43,9 @@ public class ComfyUIClient {
         this.vertx = vertx;
         this.config = config;
         this.baseUrl = "http://" + config.getComfyuiHost() + ":" + config.getComfyuiPort();
-        // Vert.x 4 idle-timeout unit is MILLISECONDS. 300ms was closing
-        // pooled connections between every poll pair, forcing a fresh
-        // TCP+TLS-less handshake each cycle and churning the peer's
-        // accept queue; 30s is the practical keep-alive ceiling for a
-        // peer that idles between renders.
+        // Idle timeout is in milliseconds. 30s keeps pooled connections
+        // alive across the 2s poll cycle without holding sockets open
+        // indefinitely while the peer idles between renders.
         this.client = WebClient.create(vertx, new WebClientOptions()
             .setDefaultHost(config.getComfyuiHost())
             .setDefaultPort(config.getComfyuiPort())
@@ -65,10 +66,9 @@ public class ComfyUIClient {
             .put("prompt", workflow)
             .put("client_id", clientId);
 
-        // A hung /prompt must fail, not block: the queue manager parks the job
-        // in its single active slot for the life of the request, so an
-        // unbounded submit deadlocks the whole pipeline (observed after a
-        // peer restart left a pooled connection half-dead).
+        // A hung /prompt must fail, not block: the queue manager holds the
+        // job in its single active slot for the life of the request, so an
+        // unbounded submit would stall the whole pipeline.
         return capTimeout(client.post("/prompt").sendJson(body), 120)
             .map(response -> {
                 if (response.statusCode() == 200) {
@@ -79,8 +79,7 @@ public class ComfyUIClient {
     }
 
     public Uni<JsonObject> getProgress(String promptId) {
-        // Same deadlock class as queuePrompt: a hung poll stalls the
-        // recursive poll chain and the iteration cap never advances.
+        // Bounded like queuePrompt so a hung poll cannot stall the sweep.
         // A 404 means ComfyUI has no record of the prompt (evicted, or the
         // id was never accepted) — it will never appear, so surface it as a
         // failure. The sweep's consecutive-error threshold then fails the
@@ -118,25 +117,71 @@ public class ComfyUIClient {
             .onFailure().recoverWithItem(err -> null);
     }
 
-    public Uni<List<String>> getOutputImages(String promptId) {
-        return getProgress(promptId)
-            .map(history -> {
-                List<String> images = new ArrayList<>();
-                JsonObject outputs = history.getJsonObject("outputs", new JsonObject());
-                for (String nodeId : outputs.fieldNames()) {
-                    JsonObject nodeOutput = outputs.getJsonObject(nodeId);
-                    JsonArray imgs = nodeOutput.getJsonArray("images", new JsonArray());
-                    for (int i = 0; i < imgs.size(); i++) {
-                        JsonObject img = imgs.getJsonObject(i);
-                        String filename = img.getString("filename");
-                        String subfolder = img.getString("subfolder", "");
-                        String type = img.getString("type", "output");
-                        images.add(baseUrl + "/view?filename=" + filename +
-                            "&subfolder=" + subfolder + "&type=" + type);
-                    }
+    /** Base URL of the ComfyUI peer, e.g. {@code http://host:8188}. */
+    public String getBaseUrl() {
+        return baseUrl;
+    }
+
+    /**
+     * The {@code /view} URLs of every image in a {@code /history/{id}} entry's
+     * {@code outputs}, in node order. Empty when the entry has no images
+     * (still running, or the render errored).
+     */
+    public static List<String> outputImageUrls(String baseUrl, JsonObject historyEntry) {
+        List<String> images = new ArrayList<>();
+        if (historyEntry == null) return images;
+        JsonObject outputs = historyEntry.getJsonObject("outputs", new JsonObject());
+        for (String nodeId : outputs.fieldNames()) {
+            if (!(outputs.getValue(nodeId) instanceof JsonObject nodeOutput)) continue;
+            JsonArray imgs = nodeOutput.getJsonArray("images", new JsonArray());
+            for (int i = 0; i < imgs.size(); i++) {
+                JsonObject img = imgs.getJsonObject(i);
+                String filename = img.getString("filename");
+                if (filename == null || filename.isEmpty()) continue;
+                String subfolder = img.getString("subfolder", "");
+                String type = img.getString("type", "output");
+                images.add(baseUrl + "/view?filename=" + filename
+                    + "&subfolder=" + subfolder + "&type=" + type);
+            }
+        }
+        return images;
+    }
+
+    /**
+     * Stop a prompt on the peer: interrupt it when it is the one executing,
+     * otherwise delete it from ComfyUI's pending queue. A prompt that already
+     * finished is left alone. The interrupt names the prompt id, so a build
+     * that supports targeted interrupts never stops another client's render.
+     */
+    public Uni<Void> cancelPrompt(String promptId) {
+        return capTimeout(client.get("/queue").send(), 10)
+            .chain(response -> {
+                if (response.statusCode() != 200) {
+                    throw new RuntimeException("ComfyUI /queue returned " + response.statusCode());
                 }
-                return images;
+                JsonObject queue = response.bodyAsJsonObject();
+                if (queueContains(queue.getJsonArray("queue_running"), promptId)) {
+                    return capTimeout(client.post("/interrupt")
+                        .sendJson(new JsonObject().put("prompt_id", promptId)), 10).replaceWithVoid();
+                }
+                if (queueContains(queue.getJsonArray("queue_pending"), promptId)) {
+                    return capTimeout(client.post("/queue")
+                        .sendJson(new JsonObject().put("delete", new JsonArray().add(promptId))), 10).replaceWithVoid();
+                }
+                return Uni.createFrom().voidItem();
             });
+    }
+
+    /** True when a /queue list ({@code [number, promptId, ...]} entries) holds the prompt. */
+    static boolean queueContains(JsonArray entries, String promptId) {
+        if (entries == null || promptId == null) return false;
+        for (int i = 0; i < entries.size(); i++) {
+            if (entries.getValue(i) instanceof JsonArray entry
+                    && entry.size() > 1 && promptId.equals(entry.getValue(1))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -179,7 +224,7 @@ public class ComfyUIClient {
 
     /**
      * Download an image (typically a {@code /view?filename=...} output URL
-     * from {@link #getOutputImages}) and return its raw bytes. Used to pull
+     * from {@link #outputImageUrls}) and return its raw bytes. Used to pull
      * finished sheets back for reference-crop derivation.
      */
     public Uni<io.vertx.mutiny.core.buffer.Buffer> downloadImage(String absoluteUrl) {
@@ -272,7 +317,7 @@ public class ComfyUIClient {
      */
     private <T> Uni<T> capTimeout(Uni<T> source, long seconds) {
         return new io.smallrye.mutiny.groups.UniOnTimeout<>(source,
-            java.time.Duration.ofSeconds(seconds), timeoutPool).fail();
+            Duration.ofSeconds(seconds), timeoutPool).fail();
     }
 
     @PreDestroy

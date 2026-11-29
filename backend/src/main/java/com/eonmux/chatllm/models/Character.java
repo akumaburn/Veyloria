@@ -40,7 +40,8 @@ public class Character {
     // generated portraits (prefaced into the image prompt).
     private String nationality;
 
-    // Base attributes on a 3-18 scale, 10 is average. They describe the body
+    // Base attributes on the 1-20 scale of CharacterProfileLimits, 10 is
+    // average. They describe the body
     // and mind the character starts with; the conversation sheet tracks what
     // changes during play.
     private Integer strength;
@@ -59,8 +60,9 @@ public class Character {
     private String avatar;
     // Status of the auto-queued initial portrait, resolved from the
     // character's newest generated_image row carrying autoPortrait:true:
-    // "none" (no portrait row), "queued" (row pending), "complete", or
-    // "failed". Null when a resolver did not enrich the character (e.g.
+    // "none" (no portrait row, or an unrecognised status), "queued" (row in
+    // flight, or just queued by the mutation returning the character),
+    // "complete", or "failed". Null when a resolver did not enrich the character (e.g.
     // locally built objects); clients treat null the same as "none".
     private String portraitStatus;
     // Failure reason for a failed portrait; null otherwise.
@@ -255,6 +257,7 @@ public class Character {
         if (build != null && !build.isBlank()) profile.append("Build: ").append(build).append('\n');
         if (hair != null && !hair.isBlank()) profile.append("Hair: ").append(hair).append('\n');
         if (eyes != null && !eyes.isBlank()) profile.append("Eyes: ").append(eyes).append('\n');
+        if (nationality != null && !nationality.isBlank()) profile.append("Nationality: ").append(nationality).append('\n');
         if (!profile.isEmpty()) {
             prompt.append("\n\n=== YOUR PHYSICAL PROFILE ===\n").append(profile.toString().strip());
             hasDetails = true;

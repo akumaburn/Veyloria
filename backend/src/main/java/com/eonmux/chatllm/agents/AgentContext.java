@@ -49,7 +49,7 @@ public class AgentContext {
     private JsonObject characterPronouns;    // Map of characterId -> pronouns (stored field, identity fallback)
     private JsonObject characterDescriptions; // Map of characterId -> short role/relationship line
     private JsonObject characterAppearances; // Map of characterId -> short appearance line
-    private JsonObject characterProfiles;    // Map of characterId -> physical facts (gender, age, height, build, hair, eyes)
+    private JsonObject characterProfiles;    // Map of characterId -> physical facts (gender, age, height, build, hair, eyes, nationality)
     private JsonObject characterAttributes;  // Map of characterId -> base attribute scores
     private String resolvedModel;         // Per-agent resolved model (set by BaseAgent.run())
     private String roleplayDescription;   // Conversation description / scenario for setting the scene

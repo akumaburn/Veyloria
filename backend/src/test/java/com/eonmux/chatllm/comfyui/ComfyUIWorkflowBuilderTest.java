@@ -216,6 +216,51 @@ class ComfyUIWorkflowBuilderTest {
     }
 
     @Test
+    void ref2VABuildKeepsTemplateLengthForDispatchTimeCacheBust() {
+        JsonObject workflow = builder.buildRef2VAWorkflow(ref2VATemplate(), "p", 778L, 768, 768, List.of("a.png"));
+        assertEquals(5, workflow.getJsonObject("14").getJsonObject("inputs").getInteger("length"));
+    }
+
+    @Test
+    void h3LengthAlternatesBetweenValidValues() {
+        assertEquals(22, ComfyUIWorkflowBuilder.nextH3Length(5));
+        assertEquals(5, ComfyUIWorkflowBuilder.nextH3Length(22));
+        // Every value produced satisfies the node's 5 + 17k rule.
+        for (int length : new int[]{ComfyUIWorkflowBuilder.nextH3Length(5), ComfyUIWorkflowBuilder.nextH3Length(22)}) {
+            assertEquals(5, length % 17);
+        }
+    }
+
+    @Test
+    void setH3LengthOnlyTouchesH3Graphs() {
+        JsonObject h3 = ref2VATemplate();
+        assertTrue(ComfyUIWorkflowBuilder.setH3Length(h3, 22));
+        assertEquals(22, h3.getJsonObject("14").getJsonObject("inputs").getInteger("length"));
+
+        JsonObject txt2img = new JsonObject().put("5", new JsonObject()
+            .put("class_type", "KSampler").put("inputs", new JsonObject().put("seed", 1)));
+        String before = txt2img.encode();
+        assertFalse(ComfyUIWorkflowBuilder.setH3Length(txt2img, 22));
+        assertEquals(before, txt2img.encode());
+    }
+
+    @Test
+    void outputImageUrlsAndQueueMembershipParseComfyShapes() {
+        JsonObject entry = new JsonObject().put("outputs", new JsonObject()
+            .put("22", new JsonObject().put("images", new io.vertx.core.json.JsonArray()
+                .add(new JsonObject().put("filename", "a.png").put("subfolder", "s").put("type", "output")))));
+        assertEquals(List.of("http://h:1/view?filename=a.png&subfolder=s&type=output"),
+            ComfyUIClient.outputImageUrls("http://h:1", entry));
+        assertTrue(ComfyUIClient.outputImageUrls("http://h:1", new JsonObject().put("outputs", new JsonObject())).isEmpty());
+
+        io.vertx.core.json.JsonArray running = new io.vertx.core.json.JsonArray()
+            .add(new io.vertx.core.json.JsonArray().add(3).add("prompt-x").add(new JsonObject()));
+        assertTrue(ComfyUIClient.queueContains(running, "prompt-x"));
+        assertFalse(ComfyUIClient.queueContains(running, "prompt-y"));
+        assertFalse(ComfyUIClient.queueContains(null, "prompt-x"));
+    }
+
+    @Test
     void promptSlotsFilledFromWorldState() {
         JsonObject world = new JsonObject()
             .put("weather", "light rain").put("timeOfDay", "dusk").put("mood", "melancholy");

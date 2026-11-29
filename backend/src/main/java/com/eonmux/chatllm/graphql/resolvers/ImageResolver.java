@@ -4,13 +4,14 @@ import com.eonmux.chatllm.utils.ServiceHelper;
 import com.eonmux.chatllm.config.RoleplayEventAddresses;
 import com.eonmux.chatllm.utils.Time4JHelper;
 import com.eonmux.chatllm.comfyui.ComfyUIQueueManager;
-import com.eonmux.chatllm.comfyui.ComfyUIWorkflowBuilder;
 import com.eonmux.chatllm.config.AppConfig;
 import com.eonmux.chatllm.models.ComfyUIStatus;
 import com.eonmux.chatllm.models.ComfyUIWorkflow;
 import com.eonmux.chatllm.models.GeneratedImage;
 import com.eonmux.chatllm.models.inputs.*;
+import com.eonmux.chatllm.services.ImageGenerationService;
 import com.eonmux.chatllm.services.auth.AuthContext;
+import io.smallrye.mutiny.Uni;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonObject;
 import io.vertx.mutiny.sqlclient.Pool;
@@ -18,8 +19,6 @@ import io.vertx.mutiny.sqlclient.Row;
 import io.vertx.mutiny.sqlclient.Tuple;
 import lombok.extern.slf4j.Slf4j;
 
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +28,7 @@ import com.eonmux.chatllm.graphql.auth.GraphQLAuthContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.graphql.GraphQLApi;
+import org.eclipse.microprofile.graphql.GraphQLException;
 import org.eclipse.microprofile.graphql.Query;
 import org.eclipse.microprofile.graphql.Mutation;
 import org.eclipse.microprofile.graphql.Name;
@@ -56,10 +56,7 @@ public class ImageResolver {
     ComfyUIQueueManager queueManager;
 
     @Inject
-    ComfyUIWorkflowBuilder workflowBuilder;
-
-    @Inject
-    com.eonmux.chatllm.services.ImageGenerationService imageGenerationService;
+    ImageGenerationService imageGenerationService;
 
     @Inject
     AppConfig config;
@@ -71,7 +68,7 @@ public class ImageResolver {
      * Verify the caller owns or actively participates in the conversation
      * before reading/creating/cancelling image-generation rows.
      */
-    private io.smallrye.mutiny.Uni<Boolean> verifyConversationAccess(String conversationId, String userId) {
+    private Uni<Boolean> verifyConversationAccess(String conversationId, String userId) {
         return serviceHelper.verifyConversationAccess(conversationId, userId);
     }
 
@@ -170,10 +167,6 @@ public class ImageResolver {
 
         CompletableFuture<ComfyUIStatus> future = new CompletableFuture<>();
 
-        // Use the CDI-injected config. The previous implementation read
-        // vertx.sharedData().getLocalMap("config").get("appConfig"), but no code
-        // ever populates that map, so the lookup was always null and this
-        // resolver always answered connected=false without probing.
         if (config == null || !config.isComfyuiEnabled()) {
             future.complete(ComfyUIStatus.builder()
                 .connected(false)
@@ -336,18 +329,25 @@ public class ImageResolver {
     /**
      * Generate an image via ComfyUI.
      * Schema: generateImage(input: GenerateImageInput!): GeneratedImage! @auth
+     *
+     * <p>The caller must have access to the conversation. A supplied
+     * character must be owned by the caller or be a member of that
+     * conversation. A {@code character_portrait} request by the character's
+     * owner is recorded as a portrait job, so its finished image becomes the
+     * character's avatar; every other image leaves the avatar alone.
      */
     @Mutation
     public CompletableFuture<GeneratedImage> generateImage(@Name("input") GenerateImageInput inputObj) {
         AuthContext auth = graphQLAuthContext.requireAuth();
+        String userId = auth.getUserId().toString();
 
         Map<String, Object> input = com.eonmux.chatllm.graphql.GraphQLInputs.suppliedInput(inputObj, graphqlInputContext);
         String conversationId = (String) input.get("conversationId");
-        String characterId = (String) input.get("characterId");
+        String characterId = blankToNull((String) input.get("characterId"));
         String prompt = (String) input.get("prompt");
         String negativePrompt = (String) input.get("negativePrompt");
         // GraphQL Int variables deserialize to BigDecimal, so widen through
-        // Number before narrowing — a direct (Integer) cast throws ClassCastException.
+        // Number before narrowing.
         Integer width = input.get("width") != null ? ((Number) input.get("width")).intValue() : null;
         Integer height = input.get("height") != null ? ((Number) input.get("height")).intValue() : null;
         Integer steps = input.get("steps") != null ? ((Number) input.get("steps")).intValue() : null;
@@ -355,241 +355,93 @@ public class ImageResolver {
         String triggerType = (String) input.get("triggerType");
         String workflowId = (String) input.get("workflowId");
 
-        String imageId = UUID.randomUUID().toString();
-
         CompletableFuture<GeneratedImage> future = new CompletableFuture<>();
 
-        // The generated image is attached to a caller-supplied conversation —
-        // verify access before inserting, otherwise any user could inject
-        // image-generation rows into any conversation.
-        verifyConversationAccess(conversationId, auth.getUserId().toString())
-            .subscribe().with(hasAccess -> {
+        verifyConversationAccess(conversationId, userId)
+            .chain(hasAccess -> {
                 if (!hasAccess) {
-                    future.completeExceptionally(new RuntimeException("Conversation not found or access denied"));
-                    return;
+                    return Uni.createFrom().<Boolean>failure(
+                        new GraphQLException("Conversation not found or access denied"));
                 }
-                doGenerateImage(conversationId, characterId, prompt, negativePrompt,
-                    width, height, steps, cfg, triggerType, workflowId, imageId, future);
+                return resolveCharacterOwnership(characterId, conversationId, userId);
+            })
+            .chain(callerOwnsCharacter -> imageGenerationService.prepareGeneration(conversationId, characterId,
+                    prompt, negativePrompt, width, height, triggerType, workflowId)
+                .chain(job -> imageGenerationService.submitGeneration(job,
+                    new ImageGenerationService.GenerationOptions(conversationId, characterId, steps, cfg,
+                        PORTRAIT_TRIGGER.equals(triggerType) && callerOwnsCharacter, false))))
+            .subscribe().with(image -> {
+                publishProgress(conversationId, image.getImageId().toString(), 0, "pending");
+                future.complete(image);
             }, err -> {
-                log.error("Failed to verify access for generateImage conversation {}", conversationId, err);
-                future.completeExceptionally(err);
+                log.error("Failed to generate image for conversation {}: {}", conversationId, err.getMessage());
+                future.completeExceptionally(toGraphQLError(err));
             });
 
         return future;
     }
 
-    private void doGenerateImage(String conversationId, String characterId,
-                                 String prompt, String negativePrompt, Integer width, Integer height,
-                                 Integer steps, Double cfg, String triggerType, String workflowId,
-                                 String imageId,
-                                 CompletableFuture<GeneratedImage> future) {
-        // Resolve template, prompts (enhanced from narrative + world state when
-        // no prompt was supplied), and effective dimensions before inserting.
-        imageGenerationService.prepareGeneration(conversationId, characterId, prompt, negativePrompt,
-                width, height, triggerType, workflowId)
-            .subscribe().with(job -> doGenerateImageResolved(job, conversationId, characterId,
-                steps, cfg, imageId, future),
-                err -> {
-                    log.error("Failed to prepare image generation for conversation {}", conversationId, err);
-                    future.completeExceptionally(err);
-                });
-    }
-
-    private void doGenerateImageResolved(com.eonmux.chatllm.services.ImageGenerationService.ImageJob job,
-                                         String conversationId, String characterId,
-                                         Integer steps, Double cfg, String imageId,
-                                         CompletableFuture<GeneratedImage> future) {
-        int effectiveSteps = steps != null ? steps : job.defaultParams.getInteger("steps", 20);
-        double effectiveCfg = cfg != null ? cfg : job.defaultParams.getDouble("cfg", 7.0);
-
-        // A null job negative lets the template's own negative node stand; a
-        // supplied one replaces it. No append mechanism: the "no people" tags
-        // for backdrops live in the scene template's negative text itself.
-        final String effectiveNegative = job.negativePrompt;
-
-        // The seed is chosen here so the row, the submitted graph, and the
-        // completion update all agree on it (reproducibility).
-        long seed = java.util.concurrent.ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
-
-        boolean ref2VA = job.template != null
-            && com.eonmux.chatllm.services.ImageGenerationService.containsNodeClass(job.template, "MiniMaxH3ReferenceToVideo");
-        boolean needsRefs = ref2VA && com.eonmux.chatllm.services.ImageGenerationService.containsNodeClass(job.template, "LoadImage");
-
-        // Upload reference images into ComfyUI's input directory before the
-        // graph is built; LoadImage nodes are filled with the returned names.
-        io.smallrye.mutiny.Uni<List<String>> uploadsUni =
-            (config.isComfyuiEnabled() && needsRefs)
-                ? imageGenerationService.uploadReferenceImages(job.referenceImages)
-                : io.smallrye.mutiny.Uni.createFrom().item(new ArrayList<String>());
-
-        uploadsUni
-            .chain(names -> {
-                // The character has no usable reference files. The legacy
-                // fallback must NOT run here: with an H3 template it serializes
-                // the unfilled raw graph (generic prompt, default seed,
-                // template ref slots) and the peer renders a generic sheet —
-                // the poisoned-render incident. Fail with an actionable
-                // message instead of submitting a graph we cannot fill.
-                if (ref2VA && needsRefs && names.isEmpty()) {
-                    return io.smallrye.mutiny.Uni.<Void>createFrom().failure(
-                        new IllegalStateException("The reference-conditioned portrait workflow needs at least "
-                            + "one reference image, but character " + characterId
-                            + " has none loadable. Upload reference images for the character before generating."));
-                }
-                boolean useRef2VA = ref2VA && (!needsRefs || !names.isEmpty());
-                JsonObject workflow;
-                if (useRef2VA) {
-                    workflow = workflowBuilder.buildRef2VAWorkflow(
-                        job.template, imageGenerationService.resolveRef2VAPrompt(job), seed,
-                        job.width, job.height, names);
-                    return insertAndSubmit(job, conversationId, characterId,
-                        workflow, effectiveNegative, effectiveSteps, effectiveCfg,
-                        imageId, seed, future);
-                }
-
-                if (job.template != null) {
-                    JsonObject overrides = new JsonObject()
-                        .put("positive_prompt", job.prompt != null ? job.prompt : "")
-                        .put("negative_prompt", effectiveNegative)
-                        .put("width", job.width)
-                        .put("height", job.height)
-                        .put("steps", effectiveSteps)
-                        .put("cfg", effectiveCfg)
-                        .put("checkpoint", config.getComfyuiDefaultCheckpoint())
-                        .put("sampler_name", config.getComfyuiDefaultSampler())
-                        .put("seed", seed);
-                    String lora = config.getComfyuiDefaultLora();
-                    if (!lora.isEmpty()) overrides.put("lora", lora);
-                    workflow = workflowBuilder.buildFromTemplate(job.template, overrides);
-                } else {
-                    workflow = workflowBuilder.buildTxt2ImgWorkflow(
-                        job.prompt != null ? job.prompt : "",
-                        effectiveNegative,
-                        job.width,
-                        job.height,
-                        seed,
-                        config.getComfyuiDefaultCheckpoint(),
-                        effectiveSteps);
-                }
-                return insertAndSubmit(job, conversationId, characterId,
-                    workflow, effectiveNegative, effectiveSteps, effectiveCfg,
-                    imageId, seed, future);
-            })
-            .subscribe().with(ignored -> {}, future::completeExceptionally);
-    }
-
-    private io.smallrye.mutiny.Uni<java.lang.Void> insertAndSubmit(
-            com.eonmux.chatllm.services.ImageGenerationService.ImageJob job,
-            String conversationId, String characterId, JsonObject workflow,
-            String effectiveNegative, int effectiveSteps, double effectiveCfg,
-            String imageId, long seed, CompletableFuture<GeneratedImage> future) {
-        // Build metadata JSON with generation parameters and pending status
-        JsonObject metadata = new JsonObject()
-            .put("steps", effectiveSteps)
-            .put("cfg", effectiveCfg)
-            .put("status", "pending");
-
-        String insertQuery = """
-            INSERT INTO generated_image (imageId, conversationId, characterId, prompt, negativePrompt, workflowId, width, height, seed, metadata, filePath)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    /**
+     * Check that the caller may depict the character in this conversation:
+     * the caller owns it, or it is a member of the conversation. Emits
+     * whether the caller owns it (false when no character was supplied);
+     * fails with a GraphQL error otherwise.
+     */
+    private Uni<Boolean> resolveCharacterOwnership(String characterId, String conversationId, String userId) {
+        if (characterId == null) {
+            return Uni.createFrom().item(false);
+        }
+        String query = """
+            SELECT c.ownerId AS ownerId,
+                   (SELECT COUNT(*) FROM conversation_character cc
+                     WHERE cc.conversationId = ? AND cc.characterId = c.characterUUID) AS memberCount
+            FROM `character` c WHERE c.characterUUID = ?
             """;
-
-        String pendingFilePath = "pending/" + imageId;
-
-        return mysqlPool.preparedQuery(insertQuery)
-            .execute(Tuple.tuple()
-                .addValue(imageId)
-                .addValue(conversationId)
-                .addValue(characterId)
-                .addValue(job.prompt)
-                .addValue(effectiveNegative)
-                .addValue(job.workflowId)
-                .addValue(job.width)
-                .addValue(job.height)
-                .addValue(seed)
-                .addValue(metadata.encode())
-                .addValue(pendingFilePath))
-            .map(insertResult -> {
-                GeneratedImage image = GeneratedImage.builder()
-                    .imageId(UUID.fromString(imageId))
-                    .conversationId(conversationId != null ? UUID.fromString(conversationId) : null)
-                    .characterId(characterId != null ? UUID.fromString(characterId) : null)
-                    .prompt(job.prompt)
-                    .negativePrompt(effectiveNegative)
-                    .workflowId(job.workflowId)
-                    .width(job.width)
-                    .height(job.height)
-                    .seed(seed)
-                    .filePath(pendingFilePath)
-                    .thumbnailPath(null)
-                    .metadata(metadata)
-                    .createdAt(LocalDateTime.now(ZoneOffset.UTC).toString())
-                    .build();
-
-                // Publish typed ImageGenerationProgress event so the GraphQL
-                // subscription can deserialize into the matching model.
-                JsonObject eventData = new JsonObject()
-                    .put("promptId", imageId)
-                    .put("conversationId", conversationId)
-                    .put("progress", 0.0)
-                    .put("currentStep", 0)
-                    .put("totalSteps", effectiveSteps)
-                    .put("status", "pending");
-
-                vertx.eventBus().publish(RoleplayEventAddresses.IMAGE_PROGRESS + conversationId, eventData);
-
-                // Submit to ComfyUI when enabled. Use the DB imageId as the job
-                // correlation ID so the queue manager's completion persistence
-                // (UPDATE generated_image ... WHERE imageId = ?) matches the
-                // correct row.
-                if (config.isComfyuiEnabled()) {
-                    try {
-                        queueManager.submitWithId(imageId, conversationId, characterId, workflow)
-                            .subscribe().with(
-                                jobId -> log.info("Submitted ComfyUI job {} for image {}", jobId, imageId),
-                                err -> {
-                                    log.error("Failed to submit ComfyUI job for image {}: {}", imageId, err.getMessage());
-                                    markSubmitFailed(imageId, err.getMessage());
-                                });
-                    } catch (Exception e) {
-                        log.error("Failed to build ComfyUI workflow for image {}: {}", imageId, e.getMessage());
-                        markSubmitFailed(imageId, e.getMessage());
+        return mysqlPool.preparedQuery(query)
+            .execute(Tuple.of(conversationId, characterId))
+            .chain(rows -> {
+                if (rows.size() > 0) {
+                    Row row = rows.iterator().next();
+                    boolean owner = userId.equals(row.getString("ownerId"));
+                    Long members = row.getLong("memberCount");
+                    if (owner || (members != null && members > 0)) {
+                        return Uni.createFrom().item(owner);
                     }
                 }
-
-                future.complete(image);
-                return null;
-            })
-            .replaceWithVoid()
-            .onFailure().invoke(err -> {
-                log.error("Failed to create image generation request for conversation {}", conversationId, err);
-                future.completeExceptionally(err);
+                return Uni.createFrom().<Boolean>failure(new GraphQLException(
+                    "Character not found or not part of this conversation"));
             });
     }
 
-    /**
-     * Mark a row `failed` when the ComfyUI queue rejects the job (queue full,
-     * client down, ...). The row is inserted `pending` before the fire-and-forget
-     * submit, so a rejection is otherwise invisible in the GraphQL response and
-     * the row stays `pending` forever.
-     */
-    private void markSubmitFailed(String imageId, String reason) {
-        String updateQuery = """
-            UPDATE generated_image
-            SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'failed', '$.failReason', ?)
-            WHERE imageId = ?
-            """;
-        mysqlPool.preparedQuery(updateQuery)
-            .execute(Tuple.tuple()
-                .addValue(reason != null ? reason : "queue rejection")
-                .addValue(imageId))
-            .subscribe().with(
-                ignored -> log.info("Marked image {} as failed after submit rejection", imageId),
-                err -> log.error("Failed to mark image {} as failed: {}", imageId, err.getMessage()));
+    /** User-facing generation failures become GraphQL errors whose message reaches the client. */
+    private static Throwable toGraphQLError(Throwable err) {
+        if (err instanceof GraphQLException) return err;
+        if (err instanceof IllegalStateException || err instanceof IllegalArgumentException) {
+            return new GraphQLException(err.getMessage());
+        }
+        return err;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private void publishProgress(String conversationId, String imageId, int totalSteps, String status) {
+        if (conversationId == null) return;
+        JsonObject eventData = new JsonObject()
+            .put("promptId", imageId)
+            .put("conversationId", conversationId)
+            .put("progress", 0.0)
+            .put("currentStep", 0)
+            .put("totalSteps", totalSteps)
+            .put("status", status);
+        vertx.eventBus().publish(RoleplayEventAddresses.IMAGE_PROGRESS + conversationId, eventData);
     }
 
     /**
-     * Cancel an in-progress image generation.
+     * Cancel an in-progress image generation. Only an in-flight row can be
+     * cancelled; the queue manager drops or aborts the job so it never
+     * completes, and the row is excluded from restart reconciliation.
      * Schema: cancelImageGeneration(promptId: ID!): Boolean! @auth
      */
     @Mutation
@@ -599,64 +451,44 @@ public class ImageResolver {
 
         CompletableFuture<Boolean> future = new CompletableFuture<>();
 
-        // Only the owner/participants of the image's conversation may cancel
-        // it — previously any authenticated user could cancel any imageId.
-        String findQuery = "SELECT conversationId FROM generated_image WHERE imageId = ?";
-        mysqlPool.preparedQuery(findQuery)
+        // Only the owner/participants of the image's conversation may cancel it.
+        mysqlPool.preparedQuery("SELECT conversationId FROM generated_image WHERE imageId = ?")
             .execute(Tuple.of(promptId))
             .chain(rows -> {
                 if (rows.size() == 0) {
-                    return io.smallrye.mutiny.Uni.createFrom().failure(new RuntimeException("Image not found"));
+                    return Uni.createFrom().<String>failure(new GraphQLException("Image not found"));
                 }
                 String conversationId = rows.iterator().next().getString("conversationId");
                 return verifyConversationAccess(conversationId, userId)
-                    .map(hasAccess -> {
-                        if (!hasAccess) {
-                            throw new RuntimeException("Access denied");
-                        }
-                        return conversationId;
-                    });
+                    .chain(hasAccess -> hasAccess
+                        ? Uni.createFrom().item(conversationId)
+                        : Uni.createFrom().<String>failure(new GraphQLException("Access denied")));
             })
-            .subscribe().with(conversationId -> {
-                String updateQuery = "UPDATE generated_image SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'cancelled') WHERE imageId = ?";
-                mysqlPool.preparedQuery(updateQuery)
-                    .execute(Tuple.of(promptId))
-                    .invoke(result -> {
-                        boolean cancelled = result.rowCount() > 0;
-                        if (cancelled) {
-                            // Notify subscribers about cancellation via progress event
-                            String selectQuery = "SELECT conversationId FROM generated_image WHERE imageId = ?";
-                            mysqlPool.preparedQuery(selectQuery)
-                                .execute(Tuple.of(promptId))
-                                .subscribe().with(
-                                    rows -> {
-                                        if (rows.size() > 0) {
-                                            String convId = rows.iterator().next().getString("conversationId");
-                                            if (convId != null) {
-                                                JsonObject eventData = new JsonObject()
-                                                    .put("promptId", promptId)
-                                                    .put("conversationId", convId)
-                                                    .put("progress", 0.0)
-                                                    .put("currentStep", 0)
-                                                    .put("totalSteps", 0)
-                                                    .put("status", "cancelled");
-                                                vertx.eventBus().publish(RoleplayEventAddresses.IMAGE_PROGRESS + convId, eventData);
-                                            }
-                                        }
-                                    },
-                                    err -> log.warn("Failed to look up conversationId for cancelled image {}", promptId, err));
-                        }
-                        future.complete(cancelled);
-                    })
-                    .onFailure().invoke(err -> {
-                        log.error("Failed to cancel image generation {}", promptId, err);
-                        future.completeExceptionally(err);
-                    }).subscribe().with(ignored -> {}, future::completeExceptionally);
-            }, err -> {
-                log.warn("Failed to authorize cancellation for image {}: {}", promptId, err.getMessage());
+            .chain(conversationId -> mysqlPool.preparedQuery(CANCEL_QUERY)
+                .execute(Tuple.of(promptId))
+                .map(result -> {
+                    boolean cancelled = result.rowCount() > 0;
+                    if (cancelled) {
+                        queueManager.cancel(promptId);
+                        publishProgress(conversationId, promptId, 0, "cancelled");
+                    }
+                    return cancelled;
+                }))
+            .subscribe().with(future::complete, err -> {
+                log.warn("Failed to cancel image generation {}: {}", promptId, err.getMessage());
                 future.completeExceptionally(err);
             });
 
         return future;
     }
+
+    private static final String CANCEL_QUERY = """
+        UPDATE generated_image
+        SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.status', 'cancelled')
+        WHERE imageId = ?
+          AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.status')), 'pending')
+              NOT IN ('complete', 'failed', 'cancelled')
+        """;
+
+    private static final String PORTRAIT_TRIGGER = "character_portrait";
 }

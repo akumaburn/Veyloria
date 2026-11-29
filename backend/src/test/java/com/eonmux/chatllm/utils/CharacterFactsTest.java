@@ -11,7 +11,8 @@ class CharacterFactsTest {
 
     @Test void aProfileKeepsOnlyTheFactsTheCharacterHas() {
         JsonObject profile = CharacterFacts.profile(
-                "Woman", 19, "5 ft 8 in / 173 cm", "Lean and quick", "Dark brown, braided", "Silver-gray");
+                "Woman", 19, "5 ft 8 in / 173 cm", "Lean and quick", "Dark brown, braided", "Silver-gray",
+                "Japanese");
 
         assertEquals("Woman", profile.getString("gender"));
         assertEquals(19, profile.getInteger("ageYears"));
@@ -19,10 +20,11 @@ class CharacterFactsTest {
         assertEquals("Lean and quick", profile.getString("build"));
         assertEquals("Dark brown, braided", profile.getString("hair"));
         assertEquals("Silver-gray", profile.getString("eyes"));
+        assertEquals("Japanese", profile.getString("nationality"));
     }
 
     @Test void aProfileDropsBlankFieldsAndNegativeAges() {
-        JsonObject profile = CharacterFacts.profile("Woman", -1, "  ", null, "", "Gray");
+        JsonObject profile = CharacterFacts.profile("Woman", -1, "  ", null, "", "Gray", " ");
 
         assertEquals("Woman", profile.getString("gender"));
         assertFalse(profile.containsKey("ageYears"));
@@ -30,13 +32,15 @@ class CharacterFactsTest {
         assertFalse(profile.containsKey("build"));
         assertFalse(profile.containsKey("hair"));
         assertEquals("Gray", profile.getString("eyes"));
+        assertFalse(profile.containsKey("nationality"));
     }
 
     @Test void theProfileLineIsLabeledAndOrdered() {
         String line = CharacterFacts.describeProfile(CharacterFacts.profile(
-                "Woman", 19, "5 ft 8 in", "Lean", "Dark brown", "Gray"));
+                "Woman", 19, "5 ft 8 in", "Lean", "Dark brown", "Gray", "Elvish (Silvermoon)"));
 
-        assertEquals("gender Woman; age 19; height 5 ft 8 in; build Lean; hair Dark brown; eyes Gray", line);
+        assertEquals("gender Woman; age 19; height 5 ft 8 in; build Lean; hair Dark brown; eyes Gray; "
+                + "nationality Elvish (Silvermoon)", line);
     }
 
     @Test void aPartialProfileProducesNoEmptyLabels() {
@@ -64,7 +68,7 @@ class CharacterFactsTest {
     }
 
     @Test void aProfileIsNotChangedWhenTheSourceObjectIsRead() {
-        JsonObject profile = CharacterFacts.profile("Woman", 19, "5 ft 8 in", "", "", "");
+        JsonObject profile = CharacterFacts.profile("Woman", 19, "5 ft 8 in", "", "", "", null);
         String line = CharacterFacts.describeProfile(profile);
 
         assertTrue(line.startsWith("gender Woman; age 19; height 5 ft 8 in"));

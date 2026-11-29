@@ -4,6 +4,7 @@ import com.eonmux.chatllm.utils.PronounHelper;
 import com.eonmux.chatllm.utils.ServiceHelper;
 import com.eonmux.chatllm.config.AppConfig;
 import com.eonmux.chatllm.utils.CharacterRosterGenerator;
+import com.eonmux.chatllm.utils.CharacterProfileLimits;
 import com.eonmux.chatllm.llm.LLMParameterBuilder;
 import com.eonmux.chatllm.llm.ModelServerInstance;
 import com.eonmux.chatllm.llm.ModelServerPool;
@@ -1969,16 +1970,19 @@ public class LLMBridge {
                 });
     }
 
-    private static JsonObject characterToJson(com.eonmux.chatllm.models.Character ch) {
-        // Pipeline avatars are internal render-host /view links; keep them out
-        // of the LLM-facing character JSON (user-supplied URLs stay).
-        String avatar = ch.getAvatar();
-        boolean pipelineUrl = avatar != null && avatar.contains("/view?filename=chatllm_");
+    /**
+     * The next speaker as carried by the group turn hand-off. Its avatar
+     * feeds only the turnChanged subscription, which the client renders in
+     * the speaker header (through its own avatar display rules); the
+     * group.character.respond request built from it carries no avatar, so
+     * nothing here reaches the LLM.
+     */
+    static JsonObject characterToJson(com.eonmux.chatllm.models.Character ch) {
         return new JsonObject()
                 .put("id", ch.getId().toString())
                 .put("name", ch.getName())
                 .put("systemPrompt", ch.getSystemPrompt())
-                .put("avatar", pipelineUrl ? null : avatar);
+                .put("avatar", ch.getAvatar());
     }
 
     private Uni<Void> triggerNextCharacter(String conversationId, JsonObject nextCharacter, String userId) {
@@ -3977,12 +3981,13 @@ public class LLMBridge {
                   "build": "Build and bearing, such as Lean and wiry",
                   "hair": "Hair color, length, and style",
                   "eyes": "Eye color and any notable quality",
-                  "strength": "Base Strength (integer 3-18)",
-                  "dexterity": "Base Dexterity (integer 3-18)",
-                  "constitution": "Base Constitution (integer 3-18)",
-                  "intelligence": "Base Intelligence (integer 3-18)",
-                  "wisdom": "Base Wisdom (integer 3-18)",
-                  "charisma": "Base Charisma (integer 3-18)",
+                  "nationality": "Nationality or people the character's face and features come from, such as Japanese or Elvish (Silvermoon) (2-60 chars)",
+                  "strength": "Base Strength (integer 1-20)",
+                  "dexterity": "Base Dexterity (integer 1-20)",
+                  "constitution": "Base Constitution (integer 1-20)",
+                  "intelligence": "Base Intelligence (integer 1-20)",
+                  "wisdom": "Base Wisdom (integer 1-20)",
+                  "charisma": "Base Charisma (integer 1-20)",
                   "backstory": "Character's history and context (50-1000 chars)",
                   "goals": "What the character aims to achieve (20-300 chars)",
                   "likes": "Things the character enjoys or values (20-300 chars)",
@@ -3995,8 +4000,9 @@ public class LLMBridge {
                 Guidelines:
                 - systemPrompt should describe how the character speaks and behaves (e.g., "Speak in short, clipped sentences. Never break character. You are a grizzled detective in 1940s New York...")
                 - alignment should match the character's values and methods, not merely their reputation
-                - gender, pronouns, age, height, build, hair, and eyes must agree with each other and with the appearance
-                - base attributes use a 3-18 scale where 10 is average; make them fit the character's body, training, and work, not an ideal hero
+                - gender, pronouns, age, height, build, hair, eyes, and nationality must agree with each other and with the appearance
+                - nationality is a short label in the setting's terms, not a sentence
+                - base attributes use a 1-20 scale where 10 is average and the extremes are rare; make them fit the character's body, training, and work, not an ideal hero
                 - All text should be accurate to the character if the character is already known, otherwise be imaginative
                 - greeting should be a natural in-character opening line
                 - Return ONLY the JSON object, nothing else
@@ -4220,36 +4226,30 @@ public class LLMBridge {
 
     /**
      * Keeps a generated physical profile and its base attributes inside the
-     * bounds the card and the form understand.
+     * column widths and score range of {@link CharacterProfileLimits}.
      */
-    private static void normalizeProfileFields(JsonObject obj) {
-        for (String field : List.of("gender", "height", "build", "hair", "eyes")) {
-            String value = obj.getString(field);
-            if (value == null || value.isBlank()) {
-                obj.remove(field);
-            } else {
-                obj.put(field, value.strip().length() > 220
-                        ? value.strip().substring(0, 220) : value.strip());
-            }
+    static void normalizeProfileFields(JsonObject obj) {
+        for (String field : CharacterProfileLimits.TEXT_FIELD_MAX.keySet()) {
+            Object raw = obj.getValue(field);
+            String value = CharacterProfileLimits.fitGenerated(field, raw instanceof String text ? text : null);
+            if (value == null) obj.remove(field);
+            else obj.put(field, value);
         }
-        String pronouns = obj.getString("pronouns");
-        if (pronouns == null || pronouns.isBlank()) obj.remove("pronouns");
-        else obj.put("pronouns", pronouns.strip().length() > 40
-                ? pronouns.strip().substring(0, 40) : pronouns.strip());
 
         Object age = obj.getValue("ageYears");
         if (age instanceof String text && text.strip().matches("\\d+")) age = Integer.parseInt(text.strip());
-        if (age instanceof Number number && number.intValue() >= 0 && number.intValue() <= 1_000_000) {
+        if (age instanceof Number number && number.intValue() >= CharacterProfileLimits.AGE_MIN
+                && number.intValue() <= CharacterProfileLimits.AGE_MAX) {
             obj.put("ageYears", number.intValue());
         } else {
             obj.remove("ageYears");
         }
 
-        for (String field : List.of("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")) {
+        for (String field : CharacterProfileLimits.ATTRIBUTES) {
             Object score = obj.getValue(field);
             if (score instanceof String text && text.strip().matches("\\d+")) score = Integer.parseInt(text.strip());
             int value = score instanceof Number number
-                    ? Math.max(1, Math.min(20, number.intValue())) : 10;
+                    ? CharacterProfileLimits.clampAttribute(number.intValue()) : 10;
             obj.put(field, value);
         }
     }

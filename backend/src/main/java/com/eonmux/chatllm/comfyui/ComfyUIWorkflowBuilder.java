@@ -117,11 +117,10 @@ public class ComfyUIWorkflowBuilder {
      */
     public JsonObject buildFromTemplate(JsonObject templateWorkflow, JsonObject overrides) {
         if (templateWorkflow == null) return new JsonObject();
-        // An H3 reference-to-video graph carries no KSampler/CheckpointLoader
-        // nodes, so every override below would no-op and the raw template —
-        // generic prompt, default seed, template ref slots — would be
-        // serialized as-is (the poisoned-render incident). Refuse loudly
-        // instead; H3 graphs must go through buildRef2VAWorkflow.
+        // An H3 reference-to-video graph has no KSampler/CheckpointLoader
+        // nodes, so every override below would no-op and the raw template
+        // (generic prompt, default seed, template ref slots) would be
+        // serialized as-is. H3 graphs must go through buildRef2VAWorkflow.
         if (findNodeIdByClass(templateWorkflow, "MiniMaxH3ReferenceToVideo") != null) {
             throw new IllegalStateException(
                 "H3 reference-to-video templates must be built via buildRef2VAWorkflow "
@@ -182,7 +181,9 @@ public class ComfyUIWorkflowBuilder {
     /**
      * Fill the MiniMax H3 Ref2VA graph slots: the prompt text (encoder and
      * model nodes kept in sync), output size, noise seed, and reference
-     * images. Unused LoadImage nodes and their trailing entries in the
+     * images. The clip {@code length} is left at the template value; the
+     * queue manager sets it at dispatch time (see {@link #nextH3Length}).
+     * Unused LoadImage nodes and their trailing entries in the
      * model node's ref_images list are removed when fewer references are
      * supplied than the template ships with.
      */
@@ -204,20 +205,6 @@ public class ComfyUIWorkflowBuilder {
                 inputs.put("prompt", prompt);
                 inputs.put("width", width);
                 inputs.put("height", height);
-                // Cache-bust: `length` is a true member of the H3 node's
-                // cache key, so a distinct value per render invalidates the
-                // H3 conditioning output and the sampler->decode tail
-                // recomputes. (noise_seed sits downstream of H3 and never
-                // invalidated it; topology changes are ignored by the cache.)
-                // The peer prescribes the progression length = 5 + 17k
-                // (bus seq 26); we decode only frame 0, so the extra frames
-                // are invisible. We use the two smallest values {5, 22}:
-                // H3 denoises the whole clip, so render cost scales with
-                // frame count (length 100 measured at ~20x the 5-frame
-                // baseline) and larger k values are pure waste.
-                if (seed > 0) {
-                    inputs.put("length", 5 + 17 * (int) (java.lang.Math.floorMod(seed, 2L)));
-                }
             }
             if ("RandomNoise".equals(classType) && seed > 0) {
                 inputs.put("noise_seed", seed);
@@ -226,6 +213,46 @@ public class ComfyUIWorkflowBuilder {
 
         if (refImageNames != null) applyRefImages(workflow, refImageNames);
         return workflow;
+    }
+
+    /**
+     * The two H3 clip lengths used to bust ComfyUI's node cache. The H3 node
+     * accepts {@code length = 5 + 17k}; only frame 0 is decoded, and render
+     * cost scales with the frame count, so the two smallest valid values are
+     * used.
+     */
+    static final int H3_LENGTH_SHORT = 5;
+    static final int H3_LENGTH_LONG = 22;
+
+    /**
+     * The H3 length to use for the next render given the previous one.
+     * {@code length} is part of the H3 node's cache key, while
+     * {@code noise_seed} sits downstream of it and the cache ignores topology
+     * changes. ComfyUI's default cache keeps only the outputs of the most
+     * recent execution, so a length that differs from the previous render's
+     * guarantees the H3 conditioning and the sampler/decode tail recompute,
+     * even when prompt, size and references are identical.
+     */
+    public static int nextH3Length(int previousLength) {
+        return previousLength == H3_LENGTH_SHORT ? H3_LENGTH_LONG : H3_LENGTH_SHORT;
+    }
+
+    /**
+     * Set {@code length} on every H3 node of a built graph. Returns false
+     * when the graph has no H3 node, in which case it is left untouched.
+     */
+    public static boolean setH3Length(JsonObject workflow, int length) {
+        if (workflow == null) return false;
+        boolean found = false;
+        for (String nodeId : nodeIds(workflow)) {
+            JsonObject node = workflow.getJsonObject(nodeId);
+            if (!"MiniMaxH3ReferenceToVideo".equals(node.getString("class_type", ""))) continue;
+            JsonObject inputs = node.getJsonObject("inputs");
+            if (inputs == null) continue;
+            inputs.put("length", length);
+            found = true;
+        }
+        return found;
     }
 
     /**

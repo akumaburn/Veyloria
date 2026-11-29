@@ -12,7 +12,6 @@ import com.eonmux.chatllm.utils.ValidationHelper;
 import io.smallrye.mutiny.Uni;
 
 import io.vertx.mutiny.core.Vertx;
-import io.vertx.core.eventbus.DeliveryOptions;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.mutiny.redis.client.RedisAPI;
@@ -29,7 +28,7 @@ import java.util.UUID;
 
 /**
  * Service for character-related operations.
- * Handles character creation, management, and AI generation.
+ * Handles character creation and management.
  *
  * Uses CacheHelper, ServiceHelper, and ValidationHelper to reduce code duplication.
  */
@@ -55,8 +54,6 @@ public class CharacterService {
     private CacheHelper<Character> cacheHelper;
     @Inject
     ServiceHelper serviceHelper;
-    @Inject
-    ImageGenerationService imageGenerationService;
 
 
     @PostConstruct
@@ -157,104 +154,6 @@ public class CharacterService {
             .onFailure().invoke(error -> log.error("Failed to create character for user: {}", userId, error));
     }
 
-    /**
-     * Generate character using AI.
-     */
-    public Uni<Character> generateCharacter(String userId, String prompt, Float temperature) {
-        
-        if (prompt == null || prompt.trim().isEmpty()) {
-            return Uni.createFrom().failure(new RuntimeException("Generation prompt is required"));
-    }
-        
-        // Set default temperature if not provided
-        final Float finalTemperature = (temperature != null) ? temperature : 0.7f;
-        
-        // Request character generation from LLM (can take longer than default 30s timeout)
-        JsonObject llmRequest = new JsonObject()
-            .put("userId", userId)
-            .put("prompt", prompt)
-            .put("temperature", finalTemperature);
-
-        DeliveryOptions deliveryOptions = new DeliveryOptions().setSendTimeout(120000);
-        return vertx.eventBus().<JsonObject>request("llm.generate.character", llmRequest, deliveryOptions)
-            .chain(reply -> {
-                JsonObject generated = reply.body();
-
-                // Extract ALL generated character details
-                String name = generated.getString("name", "Generated Character");
-                String description = generated.getString("description", "An AI-generated character");
-                String systemPrompt = generated.getString("systemPrompt", DEFAULT_ASSISTANT_PROMPT);
-                // LLMVerticle generates "greeting" field, not "initialPrompt"
-                String initialPrompt = generated.getString("greeting", "Hello!");
-
-                // Extract additional character fields
-                String personality = generated.getString("personality");
-                String appearance = generated.getString("appearance");
-                String backstory = generated.getString("backstory");
-                String goals = generated.getString("goals");
-                String likes = generated.getString("likes");
-                String dislikes = generated.getString("dislikes");
-
-                // Add generation metadata
-                JsonObject metadata = new JsonObject()
-                    .put("generatedBy", "AI")
-                    .put("generationPrompt", prompt)
-                    .put("temperature", finalTemperature)
-                    .put("generatedAt", LocalDateTime.now(ZoneOffset.UTC).toString());
-
-                // Create the character with basic fields
-                return createCharacter(userId, name, description, systemPrompt,
-                                     initialPrompt, metadata, false)
-                    .chain(character -> {
-                        // Update with additional fields if they exist
-                        String updateQuery = """
-                            UPDATE `character`
-                            SET personality = ?, appearance = ?, backstory = ?,
-                                goals = ?, likes = ?, dislikes = ?,
-                                updatedAt = ?
-                            WHERE characterUUID = ?
-                            """;
-
-                        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-                        return pool.preparedQuery(updateQuery)
-                            .execute(Tuple.tuple()
-                                .addValue(personality)
-                                .addValue(appearance)
-                                .addValue(backstory)
-                                .addValue(goals)
-                                .addValue(likes)
-                                .addValue(dislikes)
-                                .addValue(now)
-                                .addValue(character.getId().toString())
-                            )
-                            .map(result -> {
-                                // Update the character object with the new fields
-                                character.setPersonality(personality);
-                                character.setAppearance(appearance);
-                                character.setBackstory(backstory);
-                                character.setGoals(goals);
-                                character.setLikes(likes);
-                                character.setDislikes(dislikes);
-                                character.setUpdatedAt(now.toString());
-                                return character;
-                            })
-                            // An AI-generated character has no avatar: queue its
-                            // first portrait behind the response. Nonblocking;
-                            // queueInitialPortrait skips when ComfyUI is off.
-                            .chain(character2 -> {
-                                imageGenerationService.queueInitialPortrait(character2.getId().toString())
-                                    .subscribe().with(
-                                        ignored -> {},
-                                        err -> log.warn("Failed to queue initial portrait for generated character {}: {}",
-                                            character2.getId(), err.getMessage()));
-                                return Uni.createFrom().item(character2);
-                            });
-                    });
-            })
-            .invoke(character -> log.info("Generated character: {} for user: {}", character.getName(), userId))
-            .onFailure().invoke(error -> log.error("Failed to generate character", error));
-    }
-    
     /**
      * Get character by ID.
      * Uses CacheHelper.getOrLoad() pattern to reduce duplicate cache logic.

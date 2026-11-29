@@ -43,7 +43,7 @@ class CharacterRosterResolverTest {
         resolver.mysqlPool = mock(Pool.class);
         resolver.imageGenerationService = mock(com.eonmux.chatllm.services.ImageGenerationService.class);
         when(resolver.imageGenerationService.queueInitialPortrait(anyString()))
-                .thenReturn(io.smallrye.mutiny.Uni.createFrom().voidItem());
+                .thenReturn(io.smallrye.mutiny.Uni.createFrom().item(true));
         SqlConnection connection = mock(SqlConnection.class);
 
         PreparedQuery<RowSet<Row>> characters = mock(PreparedQuery.class);
@@ -151,6 +151,63 @@ class CharacterRosterResolverTest {
         assertEquals(11, row.getInteger(19));
         assertEquals(7, saved.get(0).getStrength());
         assertEquals(16, saved.get(0).getIntelligence());
+    }
+
+    @Test void generatedProfileTextIsCutToItsColumnAndScoresAreClamped() throws Exception {
+        var input = member("Maya Chen");
+        input.setNationality("N".repeat(200));
+        input.setHair("H".repeat(300));
+        input.setGender("   ");
+        input.setStrength(25);
+        input.setDexterity(0);
+        create(List.of(new RosterMemberInput(input, null), entry("Captain Rook")));
+
+        Tuple row = inserted.get(0);
+        assertEquals(80, row.getString(13).length());
+        assertEquals(120, row.getString(11).length());
+        assertNull(row.getString(6));
+        assertEquals(20, row.getInteger(14));
+        assertEquals(1, row.getInteger(15));
+    }
+
+    @Test void membersWithoutAnAvatarReportTheirQueuedPortrait() throws Exception {
+        var painted = member("Captain Rook");
+        painted.setAvatar("https://example.test/rook.png");
+        List<Character> saved = create(List.of(entry("Maya Chen"), new RosterMemberInput(painted, null)));
+
+        assertEquals("queued", saved.get(0).getPortraitStatus());
+        assertEquals("none", saved.get(1).getPortraitStatus());
+        verify(resolver.imageGenerationService, times(1)).queueInitialPortrait(saved.get(0).getId().toString());
+        verify(resolver.imageGenerationService, never()).queueInitialPortrait(saved.get(1).getId().toString());
+    }
+
+    @Test void aPortraitThatIsNotQueuedReportsNone() throws Exception {
+        when(resolver.imageGenerationService.queueInitialPortrait(anyString()))
+                .thenReturn(io.smallrye.mutiny.Uni.createFrom().item(false));
+        List<Character> saved = create(List.of(entry("Maya Chen"), entry("Captain Rook")));
+
+        assertEquals("none", saved.get(0).getPortraitStatus());
+        assertEquals("none", saved.get(1).getPortraitStatus());
+    }
+
+    @Test void aPortraitQueueFailureDoesNotFailTheSavedRoster() throws Exception {
+        when(resolver.imageGenerationService.queueInitialPortrait(anyString()))
+                .thenReturn(io.smallrye.mutiny.Uni.createFrom().failure(new IllegalStateException("ComfyUI down")));
+        List<Character> saved = create(List.of(entry("Maya Chen"), entry("Captain Rook")));
+
+        assertTrue(committed.get());
+        assertEquals(2, saved.size());
+        assertEquals("none", saved.get(0).getPortraitStatus());
+        assertEquals("none", saved.get(1).getPortraitStatus());
+    }
+
+    @Test void anOverlongSettingIsRejectedBeforeGeneration() {
+        var error = assertThrows(org.eclipse.microprofile.graphql.GraphQLException.class,
+                () -> resolver.generateCharacterRoster("x".repeat(6001), 3, null));
+        assertTrue(error.getMessage().contains("6,000"));
+        assertThrows(org.eclipse.microprofile.graphql.GraphQLException.class,
+                () -> resolver.generateCharacterRoster("x".repeat(6001), 3, "template-1"));
+        verifyNoInteractions(resolver.mysqlPool);
     }
 
     @Test void savesGeneratedAlignmentsAndDirectionalFeelingsTogether() throws Exception {

@@ -129,6 +129,7 @@ public class CastingResolver {
             .build(json.getString("build"))
             .hair(json.getString("hair"))
             .eyes(json.getString("eyes"))
+            .nationality(json.getString("nationality"))
             .strength(json.getInteger("strength"))
             .dexterity(json.getInteger("dexterity"))
             .constitution(json.getInteger("constitution"))

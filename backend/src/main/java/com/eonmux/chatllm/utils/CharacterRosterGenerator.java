@@ -12,18 +12,50 @@ public final class CharacterRosterGenerator {
 
     private CharacterRosterGenerator() {}
 
+    /** Cap on the setting text a user types, enforced here and by the client. */
+    public static final int MAX_USER_PROMPT_CHARS = 6000;
+
     /**
-     * Context length cap. The user's own text is bounded at 6,000 by the
-     * client; the extra headroom carries a story template's world state,
-     * rules, and archetypes appended server-side for template-assisted
-     * generation.
+     * Cap on the whole generation context: the user's text plus, for
+     * template-assisted generation, the story template's world state, rules,
+     * and archetypes appended server-side. The template block is trimmed to
+     * whatever this leaves after the user's text.
      */
     public static final int MAX_CONTEXT_CHARS = 12000;
+
+    private static final String CONTEXT_SEPARATOR = "\n\n";
 
     public static void validateRequest(String context, int count) {
         if (count < 2 || count > 12) throw new IllegalArgumentException("Choose between 2 and 12 characters.");
         if (context == null || context.strip().length() < 10 || context.length() > MAX_CONTEXT_CHARS)
             throw new IllegalArgumentException("Describe the location, world, or history in 10–12,000 characters.");
+    }
+
+    /**
+     * Checks the user's own setting text. It may be blank only when a story
+     * template supplies the world.
+     */
+    public static void validateUserPrompt(String userPrompt, boolean templateProvided) {
+        String text = userPrompt == null ? "" : userPrompt.strip();
+        if (text.length() > MAX_USER_PROMPT_CHARS)
+            throw new IllegalArgumentException("Keep the setting description to 6,000 characters or fewer.");
+        if (!templateProvided && text.length() < 10)
+            throw new IllegalArgumentException("Describe the location, world, or history in 10–6,000 characters.");
+    }
+
+    /**
+     * Joins the user's text and a story template block into one context
+     * within {@link #MAX_CONTEXT_CHARS}, trimming the template block (never
+     * the user's text) to the remaining budget.
+     */
+    public static String composeContext(String userPrompt, String templateBlock) {
+        String user = userPrompt == null ? "" : userPrompt.strip();
+        String block = templateBlock == null ? "" : templateBlock.strip();
+        if (block.isEmpty()) return user;
+        int budget = MAX_CONTEXT_CHARS - (user.isEmpty() ? 0 : user.length() + CONTEXT_SEPARATOR.length());
+        if (block.length() > budget) block = block.substring(0, Math.max(0, budget)).strip();
+        if (block.isEmpty()) return user;
+        return user.isEmpty() ? block : user + CONTEXT_SEPARATOR + block;
     }
 
     public static String prompt(String context, int count) {
@@ -74,7 +106,7 @@ public final class CharacterRosterGenerator {
               "name":"Unique full name", "role":"Specific occupation or place in the setting",
               "ageYears":35, "gender":"Woman", "pronouns":"she/her",
               "height":"5 ft 7 in", "build":"Lean and weathered", "hair":"Black, cropped short",
-              "eyes":"Amber",
+              "eyes":"Amber", "nationality":"Short nationality or people, such as Japanese or Elvish (Silvermoon)",
               "strength":11, "dexterity":14, "constitution":12,
               "intelligence":15, "wisdom":10, "charisma":9,
               "alignment":"one of Lawful Good, Neutral Good, Chaotic Good, Lawful Neutral, True Neutral, Chaotic Neutral, Lawful Evil, Neutral Evil, Chaotic Evil",
@@ -89,9 +121,10 @@ public final class CharacterRosterGenerator {
             The characters array must contain exactly the requested count. Each entry needs a unique full name, a role,
             an age in years, pronouns, and substantive description, systemPrompt, backstory, and relationships.
             Give every character a consistent body: gender, pronouns, age in years, height in the setting's units,
-            build, hair, and eyes. Age, height, and build must fit the person's ancestry, upbringing, and role.
+            build, hair, eyes, and nationality. Nationality is a short label in the setting's terms, not a sentence.
+            Age, height, and build must fit the person's ancestry, upbringing, and role.
             Give six base attributes: strength, dexterity, constitution, intelligence, wisdom, and charisma.
-            Each is an integer from 3 to 18; 10 is average. The scores must match the body, training, and occupation
+            Each is an integer from 1 to 20; 10 is average and the extremes are rare. The scores must match the body, training, and occupation
             already described, and the cast should vary. Do not give everyone high scores.
             Do not use placeholders. Return exactly %d characters, all generated as one interrelated roster.
             """.formatted(count, context.strip(), count);
@@ -104,12 +137,12 @@ public final class CharacterRosterGenerator {
         fields.put("name", new JsonObject().put("type", "string").put("minLength", 1).put("maxLength", 255));
         fields.put("role", new JsonObject().put("type", "string").put("minLength", 1).put("maxLength", 200));
         fields.put("ageYears", new JsonObject().put("type", "integer").put("minimum", 0).put("maximum", 1000000));
-        fields.put("pronouns", new JsonObject().put("type", "string").put("minLength", 1).put("maxLength", 80));
-        for (String field : List.of("gender", "height", "build", "hair", "eyes")) {
-            fields.put(field, new JsonObject().put("type", "string").put("minLength", 1).put("maxLength", 220));
-        }
-        for (String field : List.of("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")) {
-            fields.put(field, new JsonObject().put("type", "integer").put("minimum", 3).put("maximum", 18));
+        CharacterProfileLimits.TEXT_FIELD_MAX.forEach((field, max) ->
+                fields.put(field, new JsonObject().put("type", "string").put("minLength", 1).put("maxLength", max)));
+        for (String field : CharacterProfileLimits.ATTRIBUTES) {
+            fields.put(field, new JsonObject().put("type", "integer")
+                    .put("minimum", CharacterProfileLimits.ATTRIBUTE_MIN)
+                    .put("maximum", CharacterProfileLimits.ATTRIBUTE_MAX));
         }
         for (String field : List.of("description", "personality", "appearance", "backstory", "goals", "likes", "dislikes", "systemPrompt", "greeting")) {
             fields.put(field, new JsonObject().put("type", "string").put("minLength", 1).put("maxLength", 4000));
@@ -417,22 +450,21 @@ public final class CharacterRosterGenerator {
         Object age = character.getValue("ageYears");
         if (age instanceof String text && text.strip().matches("\\d+"))
             age = Integer.parseInt(text.strip());
-        if (age instanceof Number number && number.intValue() >= 0 && number.intValue() <= 1_000_000)
+        if (age instanceof Number number && number.intValue() >= CharacterProfileLimits.AGE_MIN
+                && number.intValue() <= CharacterProfileLimits.AGE_MAX)
             character.put("ageYears", number.intValue());
         else character.remove("ageYears");
-        String pronouns = character.getString("pronouns");
-        if (pronouns == null || pronouns.isBlank()) character.remove("pronouns");
-        else character.put("pronouns", pronouns.strip());
-        for (String field : List.of("gender", "height", "build", "hair", "eyes")) {
-            String value = character.getString(field);
-            if (value == null || value.isBlank()) character.remove(field);
-            else character.put(field, truncate(value.strip(), 220));
+        for (String field : CharacterProfileLimits.TEXT_FIELD_MAX.keySet()) {
+            Object raw = character.getValue(field);
+            String value = CharacterProfileLimits.fitGenerated(field, raw instanceof String text ? text : null);
+            if (value == null) character.remove(field);
+            else character.put(field, value);
         }
-        for (String field : List.of("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")) {
+        for (String field : CharacterProfileLimits.ATTRIBUTES) {
             Object score = character.getValue(field);
             if (score instanceof String text && text.strip().matches("\\d+")) score = Integer.parseInt(text.strip());
             if (score instanceof Number number) {
-                character.put(field, Math.max(3, Math.min(18, number.intValue())));
+                character.put(field, CharacterProfileLimits.clampAttribute(number.intValue()));
             } else {
                 character.remove(field);
             }

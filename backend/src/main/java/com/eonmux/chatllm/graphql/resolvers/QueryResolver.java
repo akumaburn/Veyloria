@@ -822,8 +822,10 @@ public class QueryResolver {
     /**
      * Resolve each character's auto-portrait status from its newest
      * generated_image row carrying autoPortrait:true in a single query:
-     * pending → "queued", complete → "complete", failed → "failed" (with
-     * the stored reason). Characters without such a row get "none". A lookup
+     * in-flight → "queued", complete → "complete", failed → "failed" (with
+     * the stored reason). Characters without such a row, or whose newest row
+     * carries an unrecognised status, get "none". Rows sharing a createdAt
+     * are ordered by imageId so the choice is deterministic. A lookup
      * failure degrades to "none" for every character — the portrait status
      * is an enrichment, it must never break the character list itself.
      */
@@ -842,7 +844,7 @@ public class QueryResolver {
             + "FROM generated_image "
             + "WHERE JSON_UNQUOTE(JSON_EXTRACT(COALESCE(metadata, '{}'), '$.autoPortrait')) = 'true' "
             + "AND characterId IN (" + in + ") "
-            + "ORDER BY createdAt DESC";
+            + "ORDER BY createdAt DESC, imageId DESC";
         return mysqlPool.preparedQuery(sql)
             .execute(Tuple.from(ids.toArray(new String[0])))
             .map(rows -> {
@@ -850,32 +852,32 @@ public class QueryResolver {
                 rows.forEach(row -> {
                     String cid = row.getString("characterId");
                     if (cid == null || latest.containsKey(cid)) return; // newest row wins
-                    String raw = row.getString("portraitStatus");
-                    String mapped;
-                    if ("pending".equals(raw)) mapped = "queued";
-                    else if ("complete".equals(raw)) mapped = "complete";
-                    else if ("failed".equals(raw)) mapped = "failed";
-                    else mapped = "queued"; // defensive: unknown value behaves as in-flight
+                    String mapped = PortraitStatus.fromImageStatus(row.getString("portraitStatus"));
                     latest.put(cid, new String[]{mapped, row.getString("failReason"), row.getString("portraitProgress")});
                 });
                 for (Character c : characters) {
                     String[] s = latest.get(c.getId().toString());
                     if (s == null) {
-                        c.setPortraitStatus("none");
+                        c.setPortraitStatus(PortraitStatus.NONE);
                         continue;
                     }
                     c.setPortraitStatus(s[0]);
-                    c.setPortraitError("failed".equals(s[0]) ? s[1] : null);
-                    if ("queued".equals(s[0]) || "complete".equals(s[0])) {
+                    c.setPortraitError(PortraitStatus.FAILED.equals(s[0]) ? s[1] : null);
+                    if (PortraitStatus.QUEUED.equals(s[0]) || PortraitStatus.COMPLETE.equals(s[0])) {
                         c.setPortraitProgress(parsePortraitProgress(s[2]));
                     }
                 }
                 return characters;
             })
             .onFailure()
-            .call(t -> {
+            .recoverWithItem(t -> {
                 log.warn("Failed to resolve auto-portrait status; degrading to 'none' for {} characters", characters.size(), t);
-                return Uni.createFrom().item(characters);
+                for (Character c : characters) {
+                    c.setPortraitStatus(PortraitStatus.NONE);
+                    c.setPortraitError(null);
+                    c.setPortraitProgress(null);
+                }
+                return characters;
             });
     }
 

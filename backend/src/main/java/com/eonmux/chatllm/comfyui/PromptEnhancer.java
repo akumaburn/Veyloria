@@ -111,9 +111,8 @@ public class PromptEnhancer {
                 }
             }
 
-            // Add quality tags. Photorealism wording on purpose: the old
-            // "masterpiece, best quality" set is anime-tag language that pulled
-            // the H3 model into a cartoon look.
+            // Photorealistic quality tags; anime-style tag sets such as
+            // "masterpiece, best quality" pull the H3 model toward a cartoon look.
             positive.append(", photorealistic, highly detailed, sharp focus, natural lighting");
             negative.append("low quality, blurry, deformed, disfigured, bad anatomy, watermark, text, anime, cartoon, illustration, painting, 3d render, cgi, stylized, sketch, drawing, flat color");
 

@@ -543,7 +543,7 @@ public class AgentPipeline {
             return Uni.createFrom().item(emptyCharacterFacts());
         }
         return mysqlPool.preparedQuery("""
-                SELECT characterUUID, name, pronouns, gender, ageYears, height, build, hair, eyes,
+                SELECT characterUUID, name, pronouns, gender, ageYears, height, build, hair, eyes, nationality,
                        strength, dexterity, constitution, intelligence, wisdom, charisma,
                        LEFT(systemPrompt, 800) AS identity,
                        LEFT(description, 240) AS description,
@@ -1177,7 +1177,7 @@ public class AgentPipeline {
                     String nameQuery = "SELECT characterUUID, name, pronouns, gender, ageYears, "
                         + "LEFT(systemPrompt, 800) AS identity, "
                         + "LEFT(description, 240) AS description, LEFT(appearance, 180) AS appearance, "
-                        + "height, build, hair, eyes, strength, dexterity, constitution, "
+                        + "height, build, hair, eyes, nationality, strength, dexterity, constitution, "
                         + "intelligence, wisdom, charisma "
                         + "FROM `character` WHERE characterUUID IN (" + placeholders + ")";
                     Tuple nameTuple = Tuple.tuple();
@@ -1290,7 +1290,7 @@ public class AgentPipeline {
             JsonObject profile = CharacterFacts.profile(
                 row.getString("gender"), row.getInteger("ageYears"),
                 row.getString("height"), row.getString("build"),
-                row.getString("hair"), row.getString("eyes"));
+                row.getString("hair"), row.getString("eyes"), row.getString("nationality"));
             if (!profile.isEmpty()) profiles.put(id, profile);
             JsonObject scores = CharacterFacts.attributes(
                 row.getInteger("strength"), row.getInteger("dexterity"),

@@ -4,7 +4,11 @@
 -- MySQL 8.0+
 -- ============================================================
 
--- Drop tables in reverse dependency order for clean reset
+-- Drop tables in reverse dependency order for clean reset: every table is
+-- dropped before the tables it references. conversation and scene reference
+-- each other (fk_conversation_active_scene / scene.conversationId), so no
+-- order satisfies both; foreign key checks are off for the drops only.
+SET FOREIGN_KEY_CHECKS = 0;
 -- Roleplay tables (Phase 7)
 DROP TABLE IF EXISTS battle_vote;
 DROP TABLE IF EXISTS battle;
@@ -20,6 +24,7 @@ DROP TABLE IF EXISTS map_character_position;
 DROP TABLE IF EXISTS local_area_connection;
 DROP TABLE IF EXISTS local_area_visit;
 DROP TABLE IF EXISTS local_area;
+DROP TABLE IF EXISTS journey_state;
 DROP TABLE IF EXISTS map_location;
 DROP TABLE IF EXISTS world_map;
 DROP TABLE IF EXISTS story_branch;
@@ -32,11 +37,12 @@ DROP TABLE IF EXISTS character_visual_ref;
 DROP TABLE IF EXISTS comfyui_workflow;
 -- Roleplay tables (Phase 2)
 DROP TABLE IF EXISTS highlighter_cache;
+DROP TABLE IF EXISTS character_group_member;
+DROP TABLE IF EXISTS character_group;
 DROP TABLE IF EXISTS agent_run;
 DROP TABLE IF EXISTS agent_model_config;
 -- Roleplay tables (Phase 1)
 DROP TABLE IF EXISTS scene_character;
-DROP TABLE IF EXISTS scene;
 DROP TABLE IF EXISTS knowledge_entry;
 DROP TABLE IF EXISTS generated_image;
 DROP TABLE IF EXISTS dice_roll;
@@ -46,7 +52,6 @@ DROP TABLE IF EXISTS character_inventory;
 DROP TABLE IF EXISTS character_relationship;
 DROP TABLE IF EXISTS character_stat;
 DROP TABLE IF EXISTS world_state;
-DROP TABLE IF EXISTS story_template;
 DROP TABLE IF EXISTS character_proposal;
 -- Original tables
 DROP TABLE IF EXISTS message_attachment;
@@ -59,7 +64,9 @@ DROP TABLE IF EXISTS interjection_request;
 DROP TABLE IF EXISTS conversation_character;
 DROP TABLE IF EXISTS conversation_invite;
 DROP TABLE IF EXISTS conversation_participant;
+DROP TABLE IF EXISTS scene;
 DROP TABLE IF EXISTS conversation;
+DROP TABLE IF EXISTS story_template;
 DROP TABLE IF EXISTS character_affinity_event;
 DROP TABLE IF EXISTS character_affinity;
 DROP TABLE IF EXISTS character_alignment_event;
@@ -70,8 +77,8 @@ DROP TABLE IF EXISTS `character`;
 DROP TABLE IF EXISTS settings;
 DROP TABLE IF EXISTS user_settings;
 DROP TABLE IF EXISTS session;
-DROP TABLE IF EXISTS journey_state;
 DROP TABLE IF EXISTS user;
+SET FOREIGN_KEY_CHECKS = 1;
 
 -- ============================================================
 -- User table
@@ -204,6 +211,20 @@ CREATE TABLE `character` (
     metadata JSON,
     photoAlbum JSON,
     chatBackgroundImage TEXT,
+    gender VARCHAR(60) NULL,
+    pronouns VARCHAR(40) NULL,
+    ageYears INT NULL,
+    height VARCHAR(60) NULL,
+    build VARCHAR(80) NULL,
+    hair VARCHAR(120) NULL,
+    eyes VARCHAR(80) NULL,
+    nationality VARCHAR(80) NULL,
+    strength INT NULL,
+    dexterity INT NULL,
+    constitution INT NULL,
+    intelligence INT NULL,
+    wisdom INT NULL,
+    charisma INT NULL,
     initialAffinityToUser INT NOT NULL DEFAULT 0,
     initialAffinityFromUser INT NOT NULL DEFAULT 0,
     createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,

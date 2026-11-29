@@ -355,6 +355,7 @@ public class ConversationResolver {
                    ch.personality as char_personality, ch.appearance as char_appearance,
                    ch.gender as char_gender, ch.pronouns as char_pronouns, ch.ageYears as char_ageYears,
                    ch.height as char_height, ch.build as char_build, ch.hair as char_hair, ch.eyes as char_eyes,
+                   ch.nationality as char_nationality,
                    ch.strength as char_strength, ch.dexterity as char_dexterity,
                    ch.constitution as char_constitution, ch.intelligence as char_intelligence,
                    ch.wisdom as char_wisdom, ch.charisma as char_charisma,
@@ -402,6 +403,7 @@ public class ConversationResolver {
                     character.setBuild(row.getString("char_build"));
                     character.setHair(row.getString("char_hair"));
                     character.setEyes(row.getString("char_eyes"));
+                    character.setNationality(row.getString("char_nationality"));
                     character.setStrength(row.getInteger("char_strength"));
                     character.setDexterity(row.getInteger("char_dexterity"));
                     character.setConstitution(row.getInteger("char_constitution"));
