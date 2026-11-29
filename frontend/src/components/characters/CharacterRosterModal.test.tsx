@@ -10,12 +10,16 @@ const mocks = vi.hoisted(() => ({
   save: vi.fn(),
   close: vi.fn(),
   saved: vi.fn(),
+  templates: [] as { templateId: string; name: string; genre: string; description?: string }[],
 }));
 vi.mock('@/stores/characterStore', () => ({
   useCharacterStore: (selector: (state: unknown) => unknown) =>
     selector({ generateCharacterRoster: mocks.generate, createCharacterRoster: mocks.save }),
 }));
 vi.mock('react-hot-toast', () => ({ toast: { success: vi.fn() } }));
+vi.mock('@/hooks/useRoleplay', () => ({
+  useStoryTemplates: () => ({ templates: mocks.templates, loading: false, error: null }),
+}));
 const context =
   'A harbor city rebuilding after a siege, with rival merchant guilds and displaced families.';
 const roster = (count: number): CharacterDraft[] =>
@@ -54,6 +58,7 @@ async function fill(count = 2) {
   return user;
 }
 beforeEach(() => {
+  mocks.templates = [];
   mocks.generate.mockImplementation(async (_context: string, count: number) => roster(count));
   mocks.save.mockImplementation(async (drafts: CharacterDraft[]) =>
     drafts.map((draft) => ({ ...draft.character, id: `saved-${draft.character.id}` })),
@@ -70,7 +75,7 @@ it.each([2, 12])(
     expect(slider).toHaveAttribute('max', '12');
     expect(slider).toHaveAttribute('aria-valuetext', `${count} characters`);
     await user.click(screen.getByRole('button', { name: 'Generate roster' }));
-    expect(mocks.generate).toHaveBeenCalledWith(context, count, expect.any(AbortSignal));
+    expect(mocks.generate).toHaveBeenCalledWith(context, count, expect.any(AbortSignal), undefined);
     expect(await screen.findByRole('heading', { name: 'Review your roster' })).toBeInTheDocument();
     expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(count);
     const alignments = screen.getAllByRole('combobox', { name: /^Alignment for/ });
@@ -174,4 +179,33 @@ it('shows a generation error and preserves the prompt and count for retry', asyn
   expect(
     within(screen.getByRole('dialog')).getByRole('button', { name: 'Generate roster' }),
   ).toBeEnabled();
+});
+
+it('generates from a selected template without typed context', async () => {
+  mocks.templates = [
+    {
+      templateId: 'tmpl-harbor',
+      name: 'Harbor of Tides',
+      genre: 'fantasy',
+      description: 'A harbor city with rival guilds.',
+    },
+  ];
+  mount();
+  const user = userEvent.setup();
+
+  const templateSelect = screen.getByRole('combobox', { name: /Start from a template/ });
+  expect(templateSelect).toHaveValue('');
+  const generate = screen.getByRole('button', { name: 'Generate roster' });
+  // No context typed and no template: generation stays locked out.
+  expect(generate).toBeDisabled();
+
+  await user.selectOptions(templateSelect, 'tmpl-harbor');
+  // The template supplies the world context, so the text becomes optional
+  // and generation unlocks with an empty setting.
+  expect(generate).toBeEnabled();
+  expect(screen.getByText('A harbor city with rival guilds.')).toBeVisible();
+
+  await user.click(generate);
+  expect(mocks.generate).toHaveBeenCalledWith('', 6, expect.any(AbortSignal), 'tmpl-harbor');
+  expect(await screen.findByRole('heading', { name: 'Review your roster' })).toBeInTheDocument();
 });

@@ -12,10 +12,18 @@ public final class CharacterRosterGenerator {
 
     private CharacterRosterGenerator() {}
 
+    /**
+     * Context length cap. The user's own text is bounded at 6,000 by the
+     * client; the extra headroom carries a story template's world state,
+     * rules, and archetypes appended server-side for template-assisted
+     * generation.
+     */
+    public static final int MAX_CONTEXT_CHARS = 12000;
+
     public static void validateRequest(String context, int count) {
         if (count < 2 || count > 12) throw new IllegalArgumentException("Choose between 2 and 12 characters.");
-        if (context == null || context.strip().length() < 10 || context.length() > 6000)
-            throw new IllegalArgumentException("Describe the location, world, or history in 10–6,000 characters.");
+        if (context == null || context.strip().length() < 10 || context.length() > MAX_CONTEXT_CHARS)
+            throw new IllegalArgumentException("Describe the location, world, or history in 10–12,000 characters.");
     }
 
     public static String prompt(String context, int count) {

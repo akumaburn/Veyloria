@@ -14,6 +14,7 @@ import io.vertx.core.eventbus.DeliveryOptions;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.sqlclient.Pool;
+import io.vertx.sqlclient.Row;
 import io.vertx.sqlclient.Tuple;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -34,14 +35,79 @@ public class CharacterRosterResolver {
     @Inject GraphQLAuthContext graphQLAuthContext;
     @Inject com.eonmux.chatllm.services.ImageGenerationService imageGenerationService;
 
+    /**
+     * Generate a cast for a setting. With {@code templateId}, the user's own
+     * story template supplies the world: its world state, rules, and
+     * suggested archetypes are appended server-side (they are @Ignore on the
+     * client type), so the user picks a template instead of retyping its
+     * setting. The prompt may then be blank; the template block grounds the
+     * cast, and any extra user text is layered on top.
+     */
     @Mutation
     public @NonNull CompletableFuture<List<@NonNull CharacterDraft>> generateCharacterRoster(
-            @Name("prompt") @NonNull String prompt, @Name("count") int count) throws GraphQLException {
+            @Name("prompt") String prompt, @Name("count") int count,
+            @Name("templateId") String templateId) throws GraphQLException {
         var auth = graphQLAuthContext.requireAuth();
-        try { CharacterRosterGenerator.validateRequest(prompt, count); }
+        UUID owner = auth.getUserId();
+        String userPrompt = prompt == null ? "" : prompt.strip();
+        if (templateId != null && !templateId.isBlank()) {
+            return templateContext(templateId.strip(), owner)
+                    .thenCompose(block -> {
+                        String effective = userPrompt.isEmpty() ? block : userPrompt + "\n\n" + block;
+                        try {
+                            CharacterRosterGenerator.validateRequest(effective, count);
+                        } catch (IllegalArgumentException error) {
+                            CompletableFuture<List<@NonNull CharacterDraft>> failed = new CompletableFuture<>();
+                            failed.completeExceptionally(new GraphQLException(error.getMessage()));
+                            return failed;
+                        }
+                        return sendRosterRequest(effective, count, owner);
+                    });
+        }
+        try { CharacterRosterGenerator.validateRequest(userPrompt, count); }
         catch (IllegalArgumentException error) { throw new GraphQLException(error.getMessage()); }
-        JsonObject request = new JsonObject().put("prompt", prompt.strip()).put("rosterCount", count)
-                .put("userId", auth.getUserId().toString()).put("temperature", 0.8f);
+        return sendRosterRequest(userPrompt, count, owner);
+    }
+
+    /** Loads a template visible to the owner and renders its world context. */
+    private CompletableFuture<String> templateContext(String templateId, UUID owner) {
+        return mysqlPool.preparedQuery("SELECT * FROM story_template WHERE templateId = ?")
+                .execute(Tuple.of(templateId))
+                .compose(rows -> {
+                    if (rows.size() == 0) return io.vertx.core.Future.failedFuture(new GraphQLException("Story template not found."));
+                    Row row = rows.iterator().next();
+                    boolean visible = Boolean.TRUE.equals(row.getBoolean("isBuiltIn"))
+                            || Boolean.TRUE.equals(row.getBoolean("isPublic"))
+                            || (row.getString("ownerId") != null && owner.toString().equals(row.getString("ownerId")));
+                    if (!visible) return io.vertx.core.Future.failedFuture(new GraphQLException("Story template not found."));
+                    return io.vertx.core.Future.succeededFuture(renderTemplateContext(row));
+                })
+                .toCompletionStage().toCompletableFuture();
+    }
+
+    private static String renderTemplateContext(Row row) {
+        StringBuilder block = new StringBuilder();
+        block.append("Story template \"").append(row.getString("name"))
+                .append("\" (genre: ").append(row.getString("genre")).append("):");
+        String description = row.getString("description");
+        if (description != null && !description.isBlank()) block.append('\n').append(description.strip());
+        appendJsonSection(block, "World state", row, "defaultWorldState");
+        appendJsonSection(block, "Template rules", row, "rules");
+        appendJsonSection(block, "Suggested character archetypes", row, "suggestedCharacterArchetypes");
+        return block.toString();
+    }
+
+    private static void appendJsonSection(StringBuilder block, String label, Row row, String column) {
+        Object raw = row.getValue(column);
+        if (raw == null) return;
+        String text = raw instanceof String s ? s : raw.toString();
+        if (text.isBlank() || text.equals("{}") || text.equals("[]")) return;
+        block.append('\n').append(label).append(": ").append(text.strip());
+    }
+
+    private CompletableFuture<List<@NonNull CharacterDraft>> sendRosterRequest(String context, int count, UUID owner) {
+        JsonObject request = new JsonObject().put("prompt", context).put("rosterCount", count)
+                .put("userId", owner.toString()).put("temperature", 0.8f);
         return vertx.eventBus().<JsonObject>request("llm.generate.character", request,
                         new DeliveryOptions().setSendTimeout(600_000))
                 .map(reply -> {

@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Loader2, Sparkles, Users, X } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { Modal } from '@/components/ui/Modal';
+import { Select } from '@/components/ui/Select';
 import { Textarea } from '@/components/ui/Textarea';
 import { useCharacterStore } from '@/stores/characterStore';
+import { useStoryTemplates } from '@/hooks/useRoleplay';
 import { cn } from '@/lib/utils';
-import type { CharacterDraft } from '@/graphql/types';
+import type { CharacterDraft, StoryTemplate } from '@/graphql/types';
 import { ALIGNMENTS, ALIGNMENT_ORDER, alignmentMeta, type Alignment } from './alignment';
 import { AFFINITY_TIERS, signedPoints } from './relationships';
 
@@ -82,7 +84,9 @@ export function CharacterRosterModal({
 }) {
   const generateRoster = useCharacterStore((state) => state.generateCharacterRoster);
   const saveRoster = useCharacterStore((state) => state.createCharacterRoster);
+  const { templates, loading: loadingTemplates } = useStoryTemplates();
   const [context, setContext] = useState('');
+  const [templateId, setTemplateId] = useState('');
   const [count, setCount] = useState(6);
   const [drafts, setDrafts] = useState<CharacterDraft[] | null>(null);
   const [groupName, setGroupName] = useState('');
@@ -179,8 +183,9 @@ export function CharacterRosterModal({
   const generate = async (event: React.FormEvent) => {
     event.preventDefault();
     if (request.current || saving.current) return;
-    if (context.trim().length < 10) {
-      setError('Add at least 10 characters of setting or history.');
+    // A template supplies the world context, so the free text is optional.
+    if (!templateId && context.trim().length < 10) {
+      setError('Add at least 10 characters of setting or history, or pick a template.');
       return;
     }
     const controller = new AbortController();
@@ -188,7 +193,12 @@ export function CharacterRosterModal({
     setIsGenerating(true);
     setError(null);
     try {
-      const roster = await generateRoster(context.trim(), count, controller.signal);
+      const roster = await generateRoster(
+        context.trim(),
+        count,
+        controller.signal,
+        templateId || undefined,
+      );
       if (controller.signal.aborted || !mounted.current) return;
       if (roster.length !== count)
         throw new Error('The roster is incomplete. Please generate again.');
@@ -287,7 +297,7 @@ export function CharacterRosterModal({
             <button
               type="submit"
               form="character-roster-form"
-              disabled={isGenerating || context.trim().length < 10}
+              disabled={isGenerating || (!templateId && context.trim().length < 10)}
               className={primary}
             >
               {isGenerating ? (
@@ -551,18 +561,73 @@ export function CharacterRosterModal({
           className="space-y-6"
           aria-busy={isGenerating}
         >
+          <div>
+            {loadingTemplates ? (
+              <div className="h-10 animate-pulse rounded-lg bg-muted" />
+            ) : !templates || templates.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No templates available — describe the setting below.</p>
+            ) : (
+              <>
+                <Select
+                  label="Start from a template (optional)"
+                  options={[
+                    { value: '', label: 'No template' },
+                    ...templates.map((t: StoryTemplate) => ({
+                      value: t.templateId,
+                      label: `${t.name} (${t.genre})`,
+                    })),
+                  ]}
+                  value={templateId}
+                  onChange={(event) => setTemplateId(event.target.value)}
+                  disabled={isGenerating}
+                  placeholder="No template"
+                />
+                {(() => {
+                  const template = templates.find((t: StoryTemplate) => t.templateId === templateId);
+                  if (!template) return null;
+                  return (
+                    <div className="border-border bg-muted/20 mt-2 rounded-lg border p-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <h4 className="min-w-0 text-sm font-semibold break-words">{template.name}</h4>
+                        <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary">
+                          {template.genre}
+                        </span>
+                      </div>
+                      {template.description && (
+                        <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
+                          {template.description}
+                        </p>
+                      )}
+                      <p className="text-muted-foreground mt-2 text-xs">
+                        The template's world, rules, and archetypes are used as the cast's shared
+                        setting. Add details below only if you want to extend them.
+                      </p>
+                    </div>
+                  );
+                })()}
+              </>
+            )}
+          </div>
           <Textarea
-            label="Location, world & history"
+            label={templateId ? 'Extra details (optional)' : 'Location, world & history'}
             name="roster-context"
             value={context}
             onChange={(event) => setContext(event.target.value)}
             disabled={isGenerating}
-            rows={7}
+            rows={templateId ? 4 : 7}
             maxLength={6000}
-            required
-            placeholder="A coastal city twenty years after its trading empire collapsed. Rival guilds control the docks, an old naval fort shelters displaced families, and a missing ship threatens a fragile peace…"
+            required={!templateId}
+            placeholder={
+              templateId
+                ? 'Optional: extra facts, factions, or history the template does not cover…'
+                : 'A coastal city twenty years after its trading empire collapsed. Rival guilds control the docks, an old naval fort shelters displaced families, and a missing ship threatens a fragile peace…'
+            }
             showCount
-            helperText="Use 10–6,000 characters. Include the era, culture, key events, factions, tensions, and facts the cast should share."
+            helperText={
+              templateId
+                ? 'The selected template supplies the world context; this text layers on top of it.'
+                : 'Use 10–6,000 characters. Include the era, culture, key events, factions, tensions, and facts the cast should share.'
+            }
           />
           <div>
             <div className="mb-3 flex items-center justify-between">

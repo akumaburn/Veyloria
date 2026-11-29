@@ -540,8 +540,8 @@ export const GENERATE_CHARACTER_MUTATION = gql`
 `;
 
 export const GENERATE_CHARACTER_ROSTER_MUTATION = gql`
-  mutation GenerateCharacterRoster($prompt: String!, $count: Int!) {
-    generateCharacterRoster(prompt: $prompt, count: $count) {
+  mutation GenerateCharacterRoster($prompt: String!, $count: Int!, $templateId: String) {
+    generateCharacterRoster(prompt: $prompt, count: $count, templateId: $templateId) {
       character {
         ...CharacterFields
       }

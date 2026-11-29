@@ -80,6 +80,7 @@ interface CharacterState {
     prompt: string,
     count: number,
     signal: AbortSignal,
+    templateId?: string,
   ) => Promise<CharacterDraft[]>;
   createCharacterRoster: (
     drafts: CharacterDraft[],
@@ -336,10 +337,10 @@ export const useCharacterStore = create<CharacterState>()(
           }
         },
 
-        generateCharacterRoster: async (prompt, count, signal) => {
+        generateCharacterRoster: async (prompt, count, signal, templateId) => {
           const { data } = await apolloClient.mutate({
             mutation: GENERATE_CHARACTER_ROSTER_MUTATION,
-            variables: { prompt, count },
+            variables: { prompt, count, templateId: templateId || undefined },
             fetchPolicy: 'no-cache',
             errorPolicy: 'none',
             context: { fetchOptions: { signal } },
