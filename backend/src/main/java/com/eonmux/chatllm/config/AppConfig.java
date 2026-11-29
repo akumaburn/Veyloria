@@ -739,13 +739,13 @@ public class AppConfig {
 
     // ---- ComfyUI ----
 
-    @ConfigProperty(name = "chatllm.comfyui.host", defaultValue = "localhost")
+    @ConfigProperty(name = "chatllm.comfyui.host", defaultValue = "192.168.0.28")
     String comfyuiHost;
 
     @ConfigProperty(name = "chatllm.comfyui.port", defaultValue = "8188")
     int comfyuiPort;
 
-    @ConfigProperty(name = "chatllm.comfyui.enabled", defaultValue = "false")
+    @ConfigProperty(name = "chatllm.comfyui.enabled", defaultValue = "true")
     boolean comfyuiEnabled;
 
     @ConfigProperty(name = "chatllm.comfyui.output-dir", defaultValue = "./comfyui-output")
