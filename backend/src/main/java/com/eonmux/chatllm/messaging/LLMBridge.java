@@ -2564,6 +2564,7 @@ public class LLMBridge {
                     return;
                 }
                 JsonObject parsedCharacter = parseGeneratedCharacter(content);
+                normalizeStanding(parsedCharacter);
                 ensureFreshName(parsedCharacter, takenNames);
                 log.info("Successfully generated character: {}",
                         parsedCharacter.getString("name", "unknown"));
@@ -4335,6 +4336,24 @@ public class LLMBridge {
      * suffix like the roster path, keeping the collision visible instead of
      * failing the generation after the tokens were spent.
      */
+    /**
+     * Canonicalize the hierarchy fields on a generated character; anything
+     * outside the shared vocabularies falls back to what the profile implies.
+     */
+    private void normalizeStanding(JsonObject character) {
+        String station = com.eonmux.chatllm.utils.StationRules.canonical(character.getString("station"));
+        character.put("station", station != null ? station
+                : com.eonmux.chatllm.utils.StationRules.derive(character.getString("description")));
+        String domain = character.getString("stationDomain");
+        character.put("stationDomain", domain == null || domain.isBlank() ? "World" : domain.strip());
+        String power = com.eonmux.chatllm.utils.PowerRules.canonical(character.getString("powerTier"));
+        character.put("powerTier", power != null ? power
+                : com.eonmux.chatllm.utils.PowerRules.derive(character.getInteger("strength"),
+                        character.getInteger("dexterity"), character.getInteger("constitution"),
+                        character.getInteger("intelligence"), character.getInteger("wisdom"),
+                        character.getInteger("charisma"), character.getString("description")));
+    }
+
     private void ensureFreshName(JsonObject character, java.util.List<String> takenNames) {
         if (takenNames.isEmpty() || character == null) return;
         String name = character.getString("name");
@@ -4382,6 +4401,9 @@ public class LLMBridge {
                   "hair": "Hair color, length, and style",
                   "eyes": "Eye color and any notable quality",
                   "nationality": "Nationality or people the character's face and features come from, such as Japanese or Elvish (Silvermoon) (2-60 chars)",
+                  "station": "Social standing — who defers to whom — one of outcast, commoner, established, prominent, ruler",
+                  "stationDomain": "The one institution whose hierarchy the station belongs to, such as Academy, Naval, Guild, Court, Street (2-60 chars)",
+                  "powerTier": "Capability — what they can do — one of weak, capable, seasoned, elite, legendary; must match the attributes and role",
                   "strength": "Base Strength (integer 1-20)",
                   "dexterity": "Base Dexterity (integer 1-20)",
                   "constitution": "Base Constitution (integer 1-20)",
@@ -4401,6 +4423,7 @@ public class LLMBridge {
                 - systemPrompt should describe how the character speaks and behaves (e.g., "Speak in short, clipped sentences. Never break character. You are a grizzled detective in 1940s New York...")
                 - alignment should match the character's values and methods, not merely their reputation
                 - gender, pronouns, age, height, build, hair, eyes, and nationality must agree with each other and with the appearance
+                - power and standing are independent: a legendary swordsman can be an outcast, a frail king can be weak
                 - nationality is a short label in the setting's terms, not a sentence
                 - base attributes use a 1-20 scale where 10 is average and the extremes are rare; make them fit the character's body, training, and work, not an ideal hero
                 - All text should be accurate to the character if the character is already known, otherwise be imaginative

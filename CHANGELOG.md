@@ -118,6 +118,22 @@
   committed inventory actions, so opening narration no longer names characters
   by GUID; prompts never fall back to printing a raw id as a name.
 
+### Hierarchies of order and power
+
+- Every character carries a **station** (outcast, commoner, established,
+  prominent, ruler), the **domain** whose hierarchy the station belongs to
+  (Academy, Guild, Court…), and a **powerTier** (weak…legendary) derived from
+  its attributes and role. Generation asks for all three; the GraphQL
+  boundary validates the vocabularies; editable in the character form and
+  shown on the card and in the group participants panel.
+- The opening-cast selector penalizes groups that could not plausibly share
+  a scene: multiple rulers, mixed institutional domains, a lone weak member
+  among legends. A headmaster no longer opens a scene alongside a street
+  outlaw unless the scenario names both.
+- All agents receive station/domain/power through the shared character-facts
+  line, so narration, casting and reviews reason about deference and
+  capability without extra prompts.
+
 ### Portraits match the character's gender and age
 
 - Derive gender presentation (gender field, falling back to pronouns) and life

@@ -32,6 +32,8 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.graphql.GraphQLApi;
 import org.eclipse.microprofile.graphql.GraphQLException;
 import com.eonmux.chatllm.utils.CharacterProfileLimits;
+import com.eonmux.chatllm.utils.PowerRules;
+import com.eonmux.chatllm.utils.StationRules;
 import io.smallrye.mutiny.Uni;
 import org.eclipse.microprofile.graphql.Mutation;
 import org.eclipse.microprofile.graphql.Name;
@@ -108,6 +110,15 @@ public class MutationResolver {
                     .onComplete(ar -> connection.close());
             })
             .onFailure(error -> log.warn("Failed to record login attempt in rate limiter", error));
+    }
+
+    /** Lowercased vocabulary member, or null; a null vocabulary accepts any trimmed text. */
+    private static String canonicalTier(Object value, java.util.List<String> vocabulary) {
+        if (!(value instanceof String text) || text.isBlank()) return null;
+        String trimmed = text.strip();
+        if (vocabulary == null) return trimmed;
+        String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+        return vocabulary.contains(lower) ? lower : null;
     }
 
     private static void putIfPresent(JsonObject target, String key, Number value) {
@@ -1304,13 +1315,14 @@ public class MutationResolver {
         String insertQuery = """
             INSERT INTO `character` (characterUUID, name, description, systemPrompt, appearance,
                                       personality, gender, pronouns, ageYears, height, build, hair, eyes, nationality,
+                                      station, stationDomain, powerTier,
                                       strength, dexterity, constitution, intelligence, wisdom, charisma,
                                       likes, dislikes, backstory, goals,
                                       greeting, examples, avatar, isDefault, isPublic,
                                       temperature, maxTokens, topP, topK, repeatPenalty,
                                       category, tags, ownerId, createdAt, updatedAt,
                                       initialAffinityToUser, initialAffinityFromUser)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
         // Use greeting if provided, otherwise fall back to initialPrompt
@@ -1332,6 +1344,9 @@ public class MutationResolver {
                 .addValue(input.get("hair"))
                 .addValue(input.get("eyes"))
                 .addValue(input.get("nationality"))
+                .addValue(canonicalTier(input.get("station"), StationRules.STATIONS))
+                .addValue(canonicalTier(input.get("stationDomain"), null))
+                .addValue(canonicalTier(input.get("powerTier"), PowerRules.TIERS))
                 .addValue(strength)
                 .addValue(dexterity)
                 .addValue(constitution)
@@ -1506,6 +1521,9 @@ public class MutationResolver {
                     .hair(characterData.getString("hair", ""))
                     .eyes(characterData.getString("eyes", ""))
                     .nationality(characterData.getString("nationality", ""))
+                    .station(characterData.getString("station"))
+                    .stationDomain(characterData.getString("stationDomain"))
+                    .powerTier(characterData.getString("powerTier"))
                     .strength(characterData.getInteger("strength", 10))
                     .dexterity(characterData.getInteger("dexterity", 10))
                     .constitution(characterData.getInteger("constitution", 10))
@@ -2070,6 +2088,18 @@ public class MutationResolver {
         if (input.containsKey("nationality")) {
             setClauses.add("nationality = ?");
             params.add(input.get("nationality"));
+        }
+        if (input.containsKey("station")) {
+            setClauses.add("station = ?");
+            params.add(canonicalTier(input.get("station"), StationRules.STATIONS));
+        }
+        if (input.containsKey("stationDomain")) {
+            setClauses.add("stationDomain = ?");
+            params.add(canonicalTier(input.get("stationDomain"), null));
+        }
+        if (input.containsKey("powerTier")) {
+            setClauses.add("powerTier = ?");
+            params.add(canonicalTier(input.get("powerTier"), PowerRules.TIERS));
         }
         for (String attribute : List.of("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")) {
             if (input.containsKey(attribute)) {
@@ -2664,6 +2694,9 @@ public class MutationResolver {
         character.setHair(row.getString("hair"));
         character.setEyes(row.getString("eyes"));
         character.setNationality(row.getString("nationality"));
+        character.setStation(row.getString("station"));
+        character.setStationDomain(row.getString("stationDomain"));
+        character.setPowerTier(row.getString("powerTier"));
         character.setStrength(row.getInteger("strength"));
         character.setDexterity(row.getInteger("dexterity"));
         character.setConstitution(row.getInteger("constitution"));
@@ -3519,12 +3552,13 @@ public class MutationResolver {
                 String insertQuery = """
                     INSERT INTO `character` (characterUUID, name, description, systemPrompt, appearance,
                                               personality, gender, pronouns, ageYears, height, build, hair, eyes, nationality,
+                                              station, stationDomain, powerTier,
                                               strength, dexterity, constitution, intelligence, wisdom, charisma,
                                               likes, dislikes, backstory, goals,
                                               greeting, examples, avatar, isDefault, isPublic,
                                               temperature, maxTokens, topP, topK, repeatPenalty,
                                               ownerId, createdAt, updatedAt)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """;
 
                 return mysqlPool.preparedQuery(insertQuery)
@@ -3543,6 +3577,9 @@ public class MutationResolver {
                         .addValue(source.getString("hair"))
                         .addValue(source.getString("eyes"))
                         .addValue(source.getString("nationality"))
+                        .addValue(source.getString("station"))
+                        .addValue(source.getString("stationDomain"))
+                        .addValue(source.getString("powerTier"))
                         .addValue(source.getInteger("strength"))
                         .addValue(source.getInteger("dexterity"))
                         .addValue(source.getInteger("constitution"))
@@ -3768,9 +3805,9 @@ public class MutationResolver {
 
                     String insertQuery = """
                         INSERT INTO `character` (characterUUID, ownerId, name, description, systemPrompt,
-                                                  personality, greeting, avatar, temperature, maxTokens,
-                                                  topP, topK, isPublic, isDefault, createdAt, updatedAt)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                                  personality, greeting, avatar, station, stationDomain, powerTier,
+                                                  temperature, maxTokens, topP, topK, isPublic, isDefault, createdAt, updatedAt)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """;
 
                     operations.add(sqlClient.preparedQuery(insertQuery)
@@ -3783,6 +3820,9 @@ public class MutationResolver {
                             .addValue(character.getString("personality"))
                             .addValue(character.getString("greeting"))
                             .addValue(character.getString("avatar"))
+                            .addValue(canonicalTier(character.getString("station"), StationRules.STATIONS))
+                            .addValue(canonicalTier(character.getString("stationDomain"), null))
+                            .addValue(canonicalTier(character.getString("powerTier"), PowerRules.TIERS))
                             .addValue(character.getDouble("temperature", LLMParameterBuilder.DEFAULT_TEMPERATURE))
                             .addValue(character.getInteger("maxTokens", 2000))
                             .addValue(character.getDouble("topP", 0.9))

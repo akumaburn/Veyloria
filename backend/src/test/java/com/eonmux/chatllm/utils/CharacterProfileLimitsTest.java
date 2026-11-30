@@ -10,7 +10,8 @@ class CharacterProfileLimitsTest {
 
     @Test void theTextWidthsMatchTheCharacterColumns() {
         assertEquals(Map.of("gender", 60, "pronouns", 40, "height", 60, "build", 80,
-                "hair", 120, "eyes", 80, "nationality", 80), CharacterProfileLimits.TEXT_FIELD_MAX);
+                "hair", 120, "eyes", 80, "nationality", 80, "stationDomain", 60),
+                CharacterProfileLimits.TEXT_FIELD_MAX);
     }
 
     @Test void generatedTextIsStrippedCutAndBlankBecomesNull() {

@@ -223,6 +223,17 @@ Narrator mode controls frontend visibility only. It does not replace server
 authorization: inventory and battle management controls also use server-provided
 permissions. Public player actions remain available with narrator mode off.
 
+## Character hierarchies
+
+Characters carry `station` (`outcast`, `commoner`, `established`,
+`prominent`, `ruler`), `stationDomain` (the institution whose hierarchy the
+station belongs to) and `powerTier` (`weak`, `capable`, `seasoned`,
+`elite`, `legendary`). They are returned on `Character`, accepted by
+`CreateCharacterInput`/`UpdateCharacterInput` (validated against the
+vocabularies), generated with rosters and single characters, shown on the
+character card and the group participants panel, and used by the opening-cast
+selector to keep implausible groups apart.
+
 ## Other API domains
 
 | Domain | Representative current operations |

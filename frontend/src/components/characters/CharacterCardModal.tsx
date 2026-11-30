@@ -217,6 +217,19 @@ function CharacterCardBody({
   const tags = character.tags ?? [];
   const facts = [
     { label: 'Gender', value: character.gender },
+    {
+      label: 'Station',
+      value: character.station
+        ? `${character.station.charAt(0).toUpperCase()}${character.station.slice(1)}` +
+          (character.stationDomain ? ` of the ${character.stationDomain}` : '')
+        : null,
+    },
+    {
+      label: 'Power',
+      value: character.powerTier
+        ? `${character.powerTier.charAt(0).toUpperCase()}${character.powerTier.slice(1)}`
+        : null,
+    },
     { label: 'Pronouns', value: character.pronouns },
     { label: 'Age', value: character.ageYears },
     { label: 'Height', value: character.height },

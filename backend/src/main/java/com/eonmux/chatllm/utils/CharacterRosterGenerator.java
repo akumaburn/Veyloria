@@ -123,6 +123,8 @@ public final class CharacterRosterGenerator {
               "ageYears":35, "gender":"Woman", "pronouns":"she/her",
               "height":"5 ft 7 in", "build":"Lean and weathered", "hair":"Black, cropped short",
               "eyes":"Amber", "nationality":"Short nationality or people, such as Japanese or Elvish (Silvermoon)",
+              "station":"one of outcast, commoner, established, prominent, ruler", "stationDomain":"The one institution or world this station belongs to, such as Academy, Naval, Guild, Court, Street",
+              "powerTier":"one of weak, capable, seasoned, elite, legendary",
               "strength":11, "dexterity":14, "constitution":12,
               "intelligence":15, "wisdom":10, "charisma":9,
               "alignment":"one of Lawful Good, Neutral Good, Chaotic Good, Lawful Neutral, True Neutral, Chaotic Neutral, Lawful Evil, Neutral Evil, Chaotic Evil",
@@ -138,6 +140,14 @@ public final class CharacterRosterGenerator {
             an age in years, pronouns, and substantive description, systemPrompt, backstory, and relationships.
             Give every character a consistent body: gender, pronouns, age in years, height in the setting's units,
             build, hair, eyes, and nationality. Nationality is a short label in the setting's terms, not a sentence.
+            Give every character a place in the setting's two hierarchies. Station is social standing — who defers
+            to whom — on the scale outcast, commoner, established, prominent, ruler. stationDomain names the one
+            institution whose hierarchy the station belongs to (Academy, Naval, Guild, Court, Street); people in
+            different domains do not outrank each other. powerTier is capability — what they can do — on the scale
+            weak, capable, seasoned, elite, legendary, and it must match the base attributes and role. Power and
+            standing are independent: a legendary swordsman can be an outcast, a frail king can be weak. Spread
+            the cast across stations so the setting has a working hierarchy — every member at one level is as
+            wrong as every member at the top.
             Age, height, and build must fit the person's ancestry, upbringing, and role.
             Give six base attributes: strength, dexterity, constitution, intelligence, wisdom, and charisma.
             Each is an integer from 1 to 20; 10 is average and the extremes are rare. The scores must match the body, training, and occupation
@@ -164,6 +174,10 @@ public final class CharacterRosterGenerator {
         for (String field : List.of("description", "personality", "appearance", "backstory", "goals", "likes", "dislikes", "systemPrompt", "greeting")) {
             fields.put(field, new JsonObject().put("type", "string").put("minLength", 1).put("maxLength", 4000));
         }
+        fields.put("station", new JsonObject().put("type", "string").put("enum", new JsonArray(StationRules.STATIONS)));
+        fields.put("stationDomain", new JsonObject().put("type", "string").put("minLength", 1).put("maxLength",
+                CharacterProfileLimits.maxLength("stationDomain")));
+        fields.put("powerTier", new JsonObject().put("type", "string").put("enum", new JsonArray(PowerRules.TIERS)));
         JsonObject relation = new JsonObject().put("type", "object").put("additionalProperties", false)
                 .put("properties", new JsonObject()
                         .put("targetName", new JsonObject().put("type", "string").put("minLength", 1).put("maxLength", 255))
@@ -535,6 +549,33 @@ public final class CharacterRosterGenerator {
                 character.remove(field);
             }
         }
+        normalizeStanding(character);
+    }
+
+    /**
+     * Canonicalize the hierarchy fields; drop anything outside the shared
+     * vocabularies rather than shipping a tier the rest of the system cannot
+     * compare. An absent station falls back to the role's implied one, and a
+     * station without a domain gets the setting-neutral "World".
+     */
+    private static void normalizeStanding(JsonObject character) {
+        String station = StationRules.canonical(character.getString("station"));
+        if (station == null) {
+            station = StationRules.derive(character.getString("role"));
+        }
+        character.put("station", station);
+        String domain = character.getString("stationDomain");
+        character.put("stationDomain",
+                domain == null || domain.isBlank() ? "World"
+                        : CharacterProfileLimits.fitGenerated("stationDomain", domain));
+        String power = PowerRules.canonical(character.getString("powerTier"));
+        if (power == null) {
+            power = PowerRules.derive(character.getInteger("strength"), character.getInteger("dexterity"),
+                    character.getInteger("constitution"), character.getInteger("intelligence"),
+                    character.getInteger("wisdom"), character.getInteger("charisma"),
+                    character.getString("role"));
+        }
+        character.put("powerTier", power);
     }
 
     private static String castSummary(JsonObject character) {
@@ -543,6 +584,9 @@ public final class CharacterRosterGenerator {
         List<String> details = new ArrayList<>();
         if (character.containsKey("ageYears")) details.add("age " + character.getInteger("ageYears"));
         if (character.containsKey("pronouns")) details.add(character.getString("pronouns"));
+        if (character.containsKey("station")) details.add(character.getString("station")
+                + (character.getString("stationDomain") == null ? "" : "/" + character.getString("stationDomain")));
+        if (character.containsKey("powerTier")) details.add(character.getString("powerTier"));
         if (!details.isEmpty()) summary.append(" (").append(String.join("; ", details)).append(")");
         return summary.toString();
     }

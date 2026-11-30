@@ -246,7 +246,8 @@ class CharacterRosterGeneratorTest {
                 .getJsonObject("items");
         JsonArray required = member.getJsonArray("required");
         for (String field : new String[]{"gender", "pronouns", "ageYears", "height", "build", "hair", "eyes",
-                "nationality", "strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"}) {
+                "nationality", "station", "stationDomain", "powerTier",
+                "strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"}) {
             assertTrue(required.contains(field), field + " must be required");
         }
         JsonObject strength = member.getJsonObject("properties").getJsonObject("strength");
@@ -273,7 +274,7 @@ class CharacterRosterGeneratorTest {
         assertEquals("Mara Venn", parsed.getJsonObject(0).getString("name"));
         String instructions = parsed.getJsonObject(0).getString("systemPrompt");
         assertTrue(instructions.contains("age 45; pronouns she/her"));
-        assertTrue(instructions.contains("Tomas Reed — Shipwright (age 50; he/him)"));
+        assertTrue(instructions.contains("Tomas Reed — Shipwright (age 50; he/him; commoner/World"), instructions);
         assertTrue(parsed.getJsonObject(0).getString("backstory").contains("Tomas Reed: Rebuilt"));
     }
 

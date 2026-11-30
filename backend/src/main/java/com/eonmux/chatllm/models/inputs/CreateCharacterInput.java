@@ -25,6 +25,12 @@ public class CreateCharacterInput {
     private String hair;
     private String eyes;
     private String nationality;
+    /** Social standing inside stationDomain's hierarchy (StationRules vocabulary). */
+    private String station;
+    /** The institution whose hierarchy the station belongs to. */
+    private String stationDomain;
+    /** Capability tier (PowerRules vocabulary). */
+    private String powerTier;
     private Integer strength;
     private Integer dexterity;
     private Integer constitution;

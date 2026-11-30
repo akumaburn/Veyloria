@@ -39,6 +39,12 @@ public class Character {
     // Nationality/ethnicity used to anchor the character's facial structure in
     // generated portraits (prefaced into the image prompt).
     private String nationality;
+    /** Social standing within stationDomain's hierarchy (StationRules vocabulary). */
+    private String station;
+    /** The institution whose hierarchy the station belongs to. */
+    private String stationDomain;
+    /** Capability tier (PowerRules vocabulary). */
+    private String powerTier;
 
     // Base attributes on the 1-20 scale of CharacterProfileLimits, 10 is
     // average. They describe the body

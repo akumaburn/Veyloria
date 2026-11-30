@@ -88,6 +88,12 @@ public class ApplicationLifecycle {
         runMigration("/db/migrations/image-workflow-templates-h3.sql", "H3 image workflow templates");
         runMigration("/db/migrations/generated-image-nullable-conversation.sql", "generated image nullable conversation");
         runMigration("/db/migrations/sampling-defaults.sql", "sampling defaults");
+        ensureColumn("character", "station",
+                "ALTER TABLE `character` ADD COLUMN station VARCHAR(30) NULL");
+        ensureColumn("character", "stationDomain",
+                "ALTER TABLE `character` ADD COLUMN stationDomain VARCHAR(60) NULL");
+        ensureColumn("character", "powerTier",
+                "ALTER TABLE `character` ADD COLUMN powerTier VARCHAR(30) NULL");
         ensureColumn("character", "initialAffinityToUser",
                 "ALTER TABLE `character` ADD COLUMN initialAffinityToUser INT NOT NULL DEFAULT 0");
         ensureColumn("character", "initialAffinityFromUser",

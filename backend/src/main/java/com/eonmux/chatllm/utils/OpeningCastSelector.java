@@ -66,8 +66,18 @@ public final class OpeningCastSelector {
             String name,
             int order,
             String role,
-            String text
+            String text,
+            /** Social standing inside {@link #stationDomain}; null when unknown. */
+            String station,
+            /** The institution whose hierarchy the station belongs to. */
+            String stationDomain,
+            /** Capability tier; null when unknown. */
+            String powerTier
     ) {
+        /** Back-compat shape for callers without hierarchy data. */
+        public Candidate(String id, String name, int order, String role, String text) {
+            this(id, name, order, role, text, null, null, null);
+        }
     }
 
     /**
@@ -151,6 +161,52 @@ public final class OpeningCastSelector {
         return Pattern.compile("(?U)\\b" + quoted + "\\b").matcher(scenarioText).find();
     }
 
+    /**
+     * Penalties for a group that could not plausibly sit around one table.
+     * High stations only share a scene with their own world: a headmaster and
+     * an adventure party have nothing to do with each other, and neither side
+     * would treat the other as peers. The amounts are tuning, not rules — a
+     * scenario that explicitly names both still overrides this, because
+     * named members are required regardless of score.
+     */
+    static double hierarchyPenalty(List<Candidate> chosen) {
+        double penalty = 0;
+        int maxStation = 0;
+        int rulerCount = 0;
+        Set<String> domains = new HashSet<>();
+        for (Candidate candidate : chosen) {
+            if (candidate.station() != null) {
+                maxStation = Math.max(maxStation, StationRules.rank(candidate.station()));
+                if ("ruler".equals(candidate.station())) rulerCount++;
+            }
+            if (candidate.stationDomain() != null && !"World".equals(candidate.stationDomain())) {
+                domains.add(candidate.stationDomain());
+            }
+        }
+        // Multiple rulers in one casual scene is a summit, not a story.
+        if (rulerCount >= 2) penalty += 3.0;
+        // Mixed institutional domains dilute every hierarchy. A group fully
+        // inside one domain (or all domain-less) is the natural case.
+        if (domains.size() >= 2) penalty += 2.0 * (domains.size() - 1);
+        // Top-of-hierarchy figures only belong in a small scene with their own
+        // people; a big mixed group around a ruler reads as an audience.
+        if (maxStation >= StationRules.rank("ruler") && chosen.size() > 3 && domains.size() >= 1
+                && rulerCount >= 1 && chosen.size() - rulerCount > 1) penalty += 1.5;
+        // Power spread hints: a lone weak character among legends is comic
+        // relief at best; cap the span inside one scene.
+        int maxPower = 0, minPower = Integer.MAX_VALUE;
+        for (Candidate candidate : chosen) {
+            if (candidate.powerTier() == null) continue;
+            int rank = PowerRules.rank(candidate.powerTier());
+            if (rank > 0) {
+                maxPower = Math.max(maxPower, rank);
+                minPower = Math.min(minPower, rank);
+            }
+        }
+        if (minPower != Integer.MAX_VALUE && maxPower - minPower >= 3) penalty += 1.0;
+        return penalty;
+    }
+
     private static final class Search {
         private final List<Candidate> choicePool;
         private final Map<String, Map<String, Integer>> affinity;
@@ -190,6 +246,7 @@ public final class OpeningCastSelector {
                 order += candidate.order();
                 families.add(roleFamily(candidate.role()));
             }
+            score -= hierarchyPenalty(chosen);
             int connectedPairs = 0;
             for (int i = 0; i < chosen.size(); i++) {
                 for (int j = i + 1; j < chosen.size(); j++) {

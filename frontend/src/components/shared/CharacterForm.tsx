@@ -56,6 +56,12 @@ export interface CharacterFormData {
   hair?: string;
   eyes?: string;
   nationality?: string;
+  /** Social standing inside stationDomain's hierarchy: outcast…ruler. */
+  station?: string;
+  /** The institution whose hierarchy the station belongs to. */
+  stationDomain?: string;
+  /** Capability tier: weak…legendary. */
+  powerTier?: string;
   /** Base attributes on a 1-20 scale, 10 is average. */
   strength?: number;
   dexterity?: number;
@@ -98,6 +104,9 @@ export const defaultFormData: CharacterFormData = {
   hair: '',
   eyes: '',
   nationality: '',
+  station: '',
+  stationDomain: '',
+  powerTier: '',
   strength: undefined,
   dexterity: undefined,
   constitution: undefined,
@@ -143,6 +152,9 @@ export function formDataFromCharacter(
     hair: character.hair || '',
     eyes: character.eyes || '',
     nationality: character.nationality || '',
+    station: character.station || '',
+    stationDomain: character.stationDomain || '',
+    powerTier: character.powerTier || '',
     strength: character.strength ?? undefined,
     dexterity: character.dexterity ?? undefined,
     constitution: character.constitution ?? undefined,
@@ -184,6 +196,16 @@ const TABS = [
 ] as const;
 
 type TabId = (typeof TABS)[number]['id'];
+
+/** The shared hierarchy-of-order vocabulary (mirrors StationRules on the backend). */
+export const STATIONS = ['outcast', 'commoner', 'established', 'prominent', 'ruler'] as const;
+/** The shared hierarchy-of-power vocabulary (mirrors PowerRules). */
+export const POWER_TIERS = ['weak', 'capable', 'seasoned', 'elite', 'legendary'] as const;
+
+/** "prominent" -> "Prominent". */
+export function stationLabel(value: string): string {
+  return value ? value.charAt(0).toUpperCase() + value.slice(1) : value;
+}
 
 const PROFILE_FIELDS = [
   { key: 'gender', label: 'Gender', placeholder: 'Woman, Man, Non-binary…' },
@@ -644,6 +666,55 @@ export default function CharacterForm({
                       error={errors.ageYears}
                       placeholder="27"
                     />
+                  </div>
+                </fieldset>
+                <fieldset className="min-w-0 space-y-3">
+                  <legend className="text-foreground text-sm font-medium">Standing in the world</legend>
+                  <p className="text-muted-foreground text-xs">
+                    Where this character sits in a hierarchy of order (who defers to whom, inside
+                    one institution) and the hierarchy of power (what they can do). The cast is
+                    assembled so the levels fit together.
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div>
+                      <label htmlFor={`${id}-station`} className="text-foreground mb-1.5 block text-sm font-medium">
+                        Station
+                      </label>
+                      <select
+                        id={`${id}-station`}
+                        value={formData.station ?? ''}
+                        onChange={(event) => update('station', event.target.value)}
+                        className="border-input bg-background focus:border-primary focus:ring-primary flex h-11 w-full rounded-lg border px-3 text-sm focus:ring-1 focus:outline-none"
+                      >
+                        <option value="">Unset</option>
+                        {STATIONS.map((value) => (
+                          <option key={value} value={value}>{stationLabel(value)}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <Input
+                      label="Station domain"
+                      name="stationDomain"
+                      value={formData.stationDomain ?? ''}
+                      onChange={(event) => update('stationDomain', event.target.value)}
+                      placeholder="Academy, Naval, Guild…"
+                    />
+                    <div>
+                      <label htmlFor={`${id}-powerTier`} className="text-foreground mb-1.5 block text-sm font-medium">
+                        Power tier
+                      </label>
+                      <select
+                        id={`${id}-powerTier`}
+                        value={formData.powerTier ?? ''}
+                        onChange={(event) => update('powerTier', event.target.value)}
+                        className="border-input bg-background focus:border-primary focus:ring-primary flex h-11 w-full rounded-lg border px-3 text-sm focus:ring-1 focus:outline-none"
+                      >
+                        <option value="">Unset</option>
+                        {POWER_TIERS.map((value) => (
+                          <option key={value} value={value}>{stationLabel(value)}</option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </fieldset>
                 <fieldset className="min-w-0">

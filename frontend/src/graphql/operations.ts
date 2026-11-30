@@ -161,6 +161,9 @@ export const CONVERSATION_FRAGMENT = gql`
         ageYears
         name
         avatar
+        station
+        stationDomain
+        powerTier
       }
       turnOrder
       isActive
@@ -467,6 +470,9 @@ export const CHARACTER_FRAGMENT = gql`
     hair
     eyes
     nationality
+    station
+    stationDomain
+    powerTier
     strength
     dexterity
     constitution
@@ -1167,6 +1173,9 @@ export const CONVERSATION_CHARACTER_FRAGMENT = gql`
       gender
       pronouns
       ageYears
+      station
+      stationDomain
+      powerTier
       name
       description
       avatar

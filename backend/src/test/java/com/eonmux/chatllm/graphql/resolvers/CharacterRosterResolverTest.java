@@ -105,9 +105,9 @@ class CharacterRosterResolverTest {
         assertEquals(2, inserted.size());
         assertNotEquals(saved.get(0).getId(), saved.get(1).getId());
         for (int i = 0; i < 2; i++) {
-            assertEquals(39, inserted.get(i).size());
-            assertEquals(owner.toString(), inserted.get(i).getString(36));
-            assertFalse(inserted.get(i).getBoolean(27));
+            assertEquals(42, inserted.get(i).size());
+            assertEquals(owner.toString(), inserted.get(i).getString(39));
+            assertFalse(inserted.get(i).getBoolean(30));
             assertEquals(owner, saved.get(i).getOwnerId());
         }
         assertNull(alignmentRows);
@@ -143,12 +143,13 @@ class CharacterRosterResolverTest {
         assertEquals("Black, bobbed", row.getString(11));
         assertEquals("Hazel", row.getString(12));
         assertEquals("Japanese", row.getString(13));
-        assertEquals(7, row.getInteger(14));
-        assertEquals(14, row.getInteger(15));
-        assertEquals(9, row.getInteger(16));
-        assertEquals(16, row.getInteger(17));
-        assertEquals(12, row.getInteger(18));
-        assertEquals(11, row.getInteger(19));
+        // station, stationDomain, powerTier occupy 14-16.
+        assertEquals(7, row.getInteger(17));
+        assertEquals(14, row.getInteger(18));
+        assertEquals(9, row.getInteger(19));
+        assertEquals(16, row.getInteger(20));
+        assertEquals(12, row.getInteger(21));
+        assertEquals(11, row.getInteger(22));
         assertEquals(7, saved.get(0).getStrength());
         assertEquals(16, saved.get(0).getIntelligence());
     }
@@ -166,8 +167,8 @@ class CharacterRosterResolverTest {
         assertEquals(80, row.getString(13).length());
         assertEquals(120, row.getString(11).length());
         assertNull(row.getString(6));
-        assertEquals(20, row.getInteger(14));
-        assertEquals(1, row.getInteger(15));
+        assertEquals(20, row.getInteger(17));
+        assertEquals(1, row.getInteger(18));
     }
 
     @Test void membersWithoutAnAvatarReportTheirQueuedPortrait() throws Exception {

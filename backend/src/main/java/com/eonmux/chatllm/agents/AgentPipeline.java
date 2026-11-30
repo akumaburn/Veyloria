@@ -549,7 +549,8 @@ public class AgentPipeline {
                        strength, dexterity, constitution, intelligence, wisdom, charisma,
                        LEFT(systemPrompt, 800) AS identity,
                        LEFT(description, 240) AS description,
-                       LEFT(appearance, 180) AS appearance
+                       LEFT(appearance, 180) AS appearance,
+                       station, stationDomain, powerTier
                 FROM `character` WHERE characterUUID = ?
                 """)
             .execute(Tuple.of(characterId))
@@ -1179,8 +1180,8 @@ public class AgentPipeline {
                     String nameQuery = "SELECT characterUUID, name, pronouns, gender, ageYears, "
                         + "LEFT(systemPrompt, 800) AS identity, "
                         + "LEFT(description, 240) AS description, LEFT(appearance, 180) AS appearance, "
-                        + "height, build, hair, eyes, nationality, strength, dexterity, constitution, "
-                        + "intelligence, wisdom, charisma "
+                        + "height, build, hair, eyes, nationality, station, stationDomain, powerTier, "
+                        + "strength, dexterity, constitution, intelligence, wisdom, charisma "
                         + "FROM `character` WHERE characterUUID IN (" + placeholders + ")";
                     Tuple nameTuple = Tuple.tuple();
                     for (String id : sceneChars) {
@@ -1292,7 +1293,8 @@ public class AgentPipeline {
             JsonObject profile = CharacterFacts.profile(
                 row.getString("gender"), row.getInteger("ageYears"),
                 row.getString("height"), row.getString("build"),
-                row.getString("hair"), row.getString("eyes"), row.getString("nationality"));
+                row.getString("hair"), row.getString("eyes"), row.getString("nationality"),
+                row.getString("station"), row.getString("stationDomain"), row.getString("powerTier"));
             if (!profile.isEmpty()) profiles.put(id, profile);
             JsonObject scores = CharacterFacts.attributes(
                 row.getInteger("strength"), row.getInteger("dexterity"),

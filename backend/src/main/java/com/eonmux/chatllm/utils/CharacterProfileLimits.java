@@ -34,6 +34,7 @@ public final class CharacterProfileLimits {
         widths.put("hair", 120);
         widths.put("eyes", 80);
         widths.put("nationality", 80);
+        widths.put("stationDomain", 60);
         TEXT_FIELD_MAX = java.util.Collections.unmodifiableMap(widths);
     }
 
@@ -120,9 +121,22 @@ public final class CharacterProfileLimits {
         for (String field : TEXT_FIELD_MAX.keySet()) {
             requireTextWithinLimit(field, input.get(field));
         }
+        requireTextWithinLimit("stationDomain", input.get("stationDomain"));
+        requireTier(input, "station", StationRules.STATIONS);
+        requireTier(input, "powerTier", PowerRules.TIERS);
         requireAgeInRange(input.get("ageYears"));
         for (String attribute : ATTRIBUTES) {
             requireAttributeInRange(input.get(attribute), attribute);
+        }
+    }
+
+    /** A hierarchy tier must be null or a member of its shared vocabulary. */
+    private static void requireTier(Map<String, Object> input, String field, java.util.List<String> values) {
+        Object value = input.get(field);
+        if (value == null) return;
+        String text = value.toString().strip().toLowerCase(java.util.Locale.ROOT);
+        if (!values.contains(text)) {
+            throw new IllegalArgumentException(label(field) + " must be one of: " + String.join(", ", values));
         }
     }
 

@@ -100,7 +100,8 @@ public class OpeningCastService {
         return pool.preparedQuery("""
                 SELECT cc.characterId, cc.turnOrder,
                        c.name, c.description, c.personality, c.backstory,
-                       c.goals, c.systemPrompt, c.greeting
+                       c.goals, c.systemPrompt, c.greeting,
+                       c.station, c.stationDomain, c.powerTier
                 FROM conversation_character cc
                 JOIN `character` c ON cc.characterId = c.characterUUID
                 WHERE cc.conversationId = ? AND cc.isActive = TRUE
@@ -121,7 +122,9 @@ public class OpeningCastService {
                                 // candidate. Score only character-specific text.
                                 text(row.getString("description"), row.getString("personality"),
                                         row.getString("backstory"), row.getString("goals"),
-                                        row.getString("greeting"))));
+                                        row.getString("greeting")),
+                                row.getString("station"), row.getString("stationDomain"),
+                                row.getString("powerTier")));
                     }
                     return cast;
                 });
@@ -201,9 +204,11 @@ public class OpeningCastService {
         return text.toString();
     }
 
-    private record CastRow(String id, String name, int order, String role, String text) {
+    private record CastRow(String id, String name, int order, String role, String text,
+                           String station, String stationDomain, String powerTier) {
         private OpeningCastSelector.Candidate candidate() {
-            return new OpeningCastSelector.Candidate(id, name, order, role, text);
+            return new OpeningCastSelector.Candidate(id, name, order, role, text,
+                    station, stationDomain, powerTier);
         }
     }
 }

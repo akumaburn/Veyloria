@@ -30,6 +30,19 @@ interface GroupParticipant {
   weight?: number;
 }
 
+/** "Prominent · Elite" for a member row; only the parts present. */
+function standingLabel(character: Character): string {
+  const parts: string[] = [];
+  if (character.station) {
+    parts.push(character.station.charAt(0).toUpperCase() + character.station.slice(1) +
+      (character.stationDomain ? ` · ${character.stationDomain}` : ''));
+  }
+  if (character.powerTier) {
+    parts.push(character.powerTier.charAt(0).toUpperCase() + character.powerTier.slice(1));
+  }
+  return parts.join(' · ');
+}
+
 interface GroupChatHeaderProps {
   title: string;
   participants: GroupParticipant[];
@@ -488,7 +501,9 @@ export const GroupChatHeader = ({
                   <span className="block truncate text-sm font-medium text-foreground">
                     {p.character?.name || 'Unknown Character'}
                   </span>
-                  <span className="block text-xs text-muted-foreground">
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {standingLabel(p.character) || '—'}
+                    {standingLabel(p.character) && ' · '}
                     {p.responseCount} {p.responseCount === 1 ? 'response' : 'responses'}
                     {p.weight && p.weight !== 1.0 && (
                       <span className="ml-1 text-secondary">· {p.weight.toFixed(1)}x</span>

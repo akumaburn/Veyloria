@@ -19,6 +19,17 @@ public final class CharacterFacts {
     /** Physical profile fields, in the order they are shown to an agent. */
     public static JsonObject profile(String gender, Integer ageYears, String height,
                                      String build, String hair, String eyes, String nationality) {
+        return profile(gender, ageYears, height, build, hair, eyes, nationality, null, null, null);
+    }
+
+    /**
+     * Profile with the character's place in the two hierarchies: station and
+     * domain (who defers to whom, inside one institution) and power tier
+     * (what they can do).
+     */
+    public static JsonObject profile(String gender, Integer ageYears, String height,
+                                     String build, String hair, String eyes, String nationality,
+                                     String station, String stationDomain, String powerTier) {
         JsonObject profile = new JsonObject();
         putText(profile, "gender", gender);
         if (ageYears != null && ageYears >= 0) profile.put("ageYears", ageYears);
@@ -27,6 +38,9 @@ public final class CharacterFacts {
         putText(profile, "hair", hair);
         putText(profile, "eyes", eyes);
         putText(profile, "nationality", nationality);
+        putText(profile, "station", station);
+        putText(profile, "stationDomain", stationDomain);
+        putText(profile, "powerTier", powerTier);
         return profile;
     }
 
@@ -65,6 +79,13 @@ public final class CharacterFacts {
         if (eyes != null) parts.add("eyes " + eyes);
         String nationality = text(profile, "nationality");
         if (nationality != null) parts.add("nationality " + nationality);
+        String station = text(profile, "station");
+        if (station != null) {
+            String domain = text(profile, "stationDomain");
+            parts.add("station " + station + (domain == null ? "" : " in " + domain));
+        }
+        String power = text(profile, "powerTier");
+        if (power != null) parts.add("power " + power);
         return String.join("; ", parts);
     }
 

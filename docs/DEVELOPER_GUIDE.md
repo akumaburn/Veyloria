@@ -44,6 +44,7 @@ This is the post-v3.0 stack. Historical migrations:
 - Real-time chat with LLM token streaming
 - Multi-character and multi-user conversations
 - Roleplay pipeline with focused, schema-validated judgments and separate generation steps; see [Atomic LLM decisions](#atomic-llm-decisions)
+- Character hierarchies of order and power (station, domain, power tier) shared by generation, cast selection, agents and UI; see [Character hierarchies](#character-hierarchies)
 - Procedural world maps with A* road networks, 14 Whittaker biomes, Voronoi cultures
 - Journey/travel system with random event rolls
 - ComfyUI image generation
@@ -273,6 +274,32 @@ frontend/
         ├── debug-mode.ts
         └── utils.ts
 ```
+
+## Character hierarchies
+
+Every character carries three hierarchy fields (columns on `character`,
+migration `standing-tiers.sql`):
+
+- **Station** — social standing in a pecking order: `outcast`, `commoner`,
+  `established`, `prominent`, `ruler` (`StationRules`).
+- **Station domain** — the one institution whose hierarchy the station
+  belongs to ("Academy", "Guild", "Court"). Stations in different domains do
+  not outrank each other; "World" is the neutral fallback.
+- **Power tier** — capability: `weak`, `capable`, `seasoned`, `elite`,
+  `legendary` (`PowerRules`). Independent of station: a legendary swordsman
+  can be an outcast.
+
+Generation asks the model for all three (roster prompt and JSON schema enums,
+single-character prompt) and normalizes anything outside the vocabularies to
+what the profile implies. The GraphQL boundary rejects user input outside the
+vocabularies. The character form edits all three; the card and the group
+participants panel display them; every agent sees them through the shared
+`CharacterFacts` profile line.
+
+`OpeningCastSelector` weighs hierarchy plausibility when choosing who opens a
+scene: several rulers, mixed institutional domains, or a lone weak member
+among legends score lower, so a headmaster is not opened beside a street
+outlaw unless the scenario names both.
 
 ## Image Generation (ComfyUI)
 

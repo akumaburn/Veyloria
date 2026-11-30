@@ -1,0 +1,3 @@
+ALTER TABLE `character` ADD COLUMN station VARCHAR(30) NULL;
+ALTER TABLE `character` ADD COLUMN stationDomain VARCHAR(60) NULL;
+ALTER TABLE `character` ADD COLUMN powerTier VARCHAR(30) NULL;

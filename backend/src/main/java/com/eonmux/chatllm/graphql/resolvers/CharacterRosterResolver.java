@@ -10,6 +10,8 @@ import com.eonmux.chatllm.models.inputs.RosterRelationshipInput;
 import com.eonmux.chatllm.utils.AffinityRules;
 import com.eonmux.chatllm.utils.AlignmentRules;
 import com.eonmux.chatllm.utils.CharacterProfileLimits;
+import com.eonmux.chatllm.utils.PowerRules;
+import com.eonmux.chatllm.utils.StationRules;
 import com.eonmux.chatllm.utils.CharacterRosterGenerator;
 import io.vertx.core.Vertx;
 import io.vertx.core.eventbus.DeliveryOptions;
@@ -123,6 +125,9 @@ public class CharacterRosterResolver {
                     for (int i = 0; i < count; i++) drafts.add(draft(roster.getJsonObject(i)));
                     return drafts;
                 }).recover(error -> {
+                    // The friendly message below hides the cause from the client;
+                    // the log is the only place the real failure survives.
+                    log.error("[roster] generation failed", error);
                     String message = Objects.toString(error.getMessage(), "");
                     String prefix = "Failed to generate roster: ";
                     int index = message.indexOf(prefix);
@@ -204,6 +209,9 @@ public class CharacterRosterResolver {
                     .addValue(character.getAgeYears()).addString(character.getHeight())
                     .addString(character.getBuild()).addString(character.getHair()).addString(character.getEyes())
                     .addString(character.getNationality())
+                    .addString(character.getStation())
+                    .addString(character.getStationDomain())
+                    .addString(character.getPowerTier())
                     .addValue(character.getStrength()).addValue(character.getDexterity())
                     .addValue(character.getConstitution()).addValue(character.getIntelligence())
                     .addValue(character.getWisdom()).addValue(character.getCharisma())
@@ -235,10 +243,11 @@ public class CharacterRosterResolver {
         String sql = """
             INSERT INTO `character` (characterUUID, name, description, systemPrompt, appearance,
               personality, gender, pronouns, ageYears, height, build, hair, eyes, nationality,
+              station, stationDomain, powerTier,
               strength, dexterity, constitution, intelligence, wisdom, charisma,
               likes, dislikes, backstory, goals, greeting, examples, avatar, isDefault, isPublic,
               temperature, maxTokens, topP, topK, repeatPenalty, category, tags, ownerId, createdAt, updatedAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
         // New IDs only. A failed insert rolls back every member of the roster.
         return mysqlPool.withTransaction(connection -> connection.preparedQuery(sql).executeBatch(rows)
@@ -390,6 +399,10 @@ public class CharacterRosterResolver {
                 .height(profileText(data, "height")).build(profileText(data, "build"))
                 .hair(profileText(data, "hair")).eyes(profileText(data, "eyes"))
                 .nationality(profileText(data, "nationality"))
+                .station(StationRules.canonical(data.getString("station")) == null
+                        ? StationRules.derive(data.getString("role")) : data.getString("station").strip().toLowerCase(Locale.ROOT))
+                .stationDomain(profileText(data, "stationDomain"))
+                .powerTier(PowerRules.canonical(data.getString("powerTier")))
                 .strength(attribute(data, "strength")).dexterity(attribute(data, "dexterity"))
                 .constitution(attribute(data, "constitution")).intelligence(attribute(data, "intelligence"))
                 .wisdom(attribute(data, "wisdom")).charisma(attribute(data, "charisma"))

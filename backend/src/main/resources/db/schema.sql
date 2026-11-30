@@ -219,6 +219,15 @@ CREATE TABLE `character` (
     hair VARCHAR(120) NULL,
     eyes VARCHAR(80) NULL,
     nationality VARCHAR(80) NULL,
+    -- Hierarchy of order: the character's standing in a social pecking order,
+    -- e.g. outcast/commoner/established/prominent/ruler (see StationRules).
+    station VARCHAR(30) NULL,
+    -- Which hierarchy the station belongs to ("Academy", "Naval", "Guild");
+    -- stations in different domains do not outrank each other.
+    stationDomain VARCHAR(60) NULL,
+    -- Hierarchy of power: what the character can do
+    -- (weak/capable/seasoned/elite/legendary, see PowerRules).
+    powerTier VARCHAR(30) NULL,
     strength INT NULL,
     dexterity INT NULL,
     constitution INT NULL,

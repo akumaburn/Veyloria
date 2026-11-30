@@ -389,6 +389,12 @@ export interface Character {
   hair?: string;
   eyes?: string;
   nationality?: string;
+  /** Social standing inside stationDomain's hierarchy: outcast…ruler. */
+  station?: string;
+  /** The institution whose hierarchy the station belongs to. */
+  stationDomain?: string;
+  /** Capability tier: weak…legendary. */
+  powerTier?: string;
   /** Base attributes on a 1-20 scale, 10 is average. */
   strength?: number;
   dexterity?: number;
@@ -460,6 +466,9 @@ export interface CreateCharacterInput {
   examples?: string;
   category?: string;
   nationality?: string;
+  station?: string;
+  stationDomain?: string;
+  powerTier?: string;
 }
 
 export interface UpdateCharacterInput extends Partial<CreateCharacterInput> {
