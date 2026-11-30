@@ -500,9 +500,11 @@ public class AgentPipeline {
                 WHERE c.conversationGUID = ? AND c.groupState = 'CHARACTER_RESPONDING'
                   AND c.currentSpeakerId IS NULL
                   AND (SELECT m.messageUUID FROM message m WHERE m.conversationId = c.conversationGUID
-                       AND m.role = 'user' AND m.isDeleted = FALSE ORDER BY m.seq DESC LIMIT 1) = ?
+                       AND m.role = 'user' AND m.isDeleted = FALSE AND m.privateCharacterId IS NULL
+                       ORDER BY m.seq DESC LIMIT 1) = ?
                   AND (SELECT m.messageUUID FROM message m WHERE m.conversationId = c.conversationGUID
-                       AND m.role = 'assistant' AND m.isDeleted = FALSE ORDER BY m.seq DESC LIMIT 1) = ?
+                       AND m.role = 'assistant' AND m.isDeleted = FALSE AND m.privateCharacterId IS NULL
+                       ORDER BY m.seq DESC LIMIT 1) = ?
                 """).execute(Tuple.of(context.getConversationId(), context.getTriggerMessageId(), context.getRoundLastMessageId()))
                 .chain(rows -> rows.size() > 0 ? Uni.createFrom().voidItem()
                     : Uni.createFrom().failure(new IllegalStateException("Narrative round was paused or superseded")));

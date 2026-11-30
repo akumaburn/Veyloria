@@ -26,5 +26,7 @@ public class StreamingMessage {
     private String conversationId;
     private String messageType;
     private String battleId;
+    /** The character of a private thread this message belongs to; null for the group. */
+    private String privateCharacterId;
     private GenerationStats generationStats;
 }

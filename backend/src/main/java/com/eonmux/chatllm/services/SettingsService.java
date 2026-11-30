@@ -894,7 +894,7 @@ public class SettingsService {
 
         // Ensure LLM settings defaults
         Settings.LLMSettings llm = settings.getLlm();
-        if (llm.getTemperature() == null) llm.setTemperature(0.7);
+        if (llm.getTemperature() == null) llm.setTemperature(1.0);
         if (llm.getMaxTokens() == null) llm.setMaxTokens(-1);
         if (llm.getTopP() == null) llm.setTopP(0.9);
         if (llm.getTopK() == null) llm.setTopK(40);

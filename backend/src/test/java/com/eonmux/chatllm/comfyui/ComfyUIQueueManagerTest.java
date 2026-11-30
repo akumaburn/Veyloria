@@ -218,8 +218,8 @@ class ComfyUIQueueManagerTest {
     }
 
     @Test
-    void portraitJobSetsAvatarAndDerivesCropsAfterRowIsComplete() {
-        rowMetadata = new JsonObject().put("status", "pending").put("setAvatar", true);
+    void referenceSheetSetsAvatarAndDerivesCropsAfterRowIsComplete() {
+        rowMetadata = new JsonObject().put("status", "pending").put("setAvatar", true).put("referenceSheet", true);
         ComfyUIQueueManager.QueueItem item = submit("job-a", "conv-1");
         when(client.getProgress("prompt-1")).thenReturn(Uni.createFrom().item(successEntry("sheet.png")));
 
@@ -248,10 +248,9 @@ class ComfyUIQueueManagerTest {
     }
 
     @Test
-    void portraitOfOtherSizeSetsAvatarWithoutCrops() {
+    void singlePortraitAtSheetSizeSetsAvatarWithoutCrops() {
+        // A 1024x1024 SDXL portrait is one face, not an eight-panel sheet.
         rowMetadata = new JsonObject().put("status", "pending").put("setAvatar", true);
-        rowWidth = 832;
-        rowHeight = 1216;
         ComfyUIQueueManager.QueueItem item = submit("job-a", "conv-1");
         when(client.getProgress("prompt-1")).thenReturn(Uni.createFrom().item(successEntry("p.png")));
 

@@ -59,7 +59,23 @@ public final class CharacterRosterGenerator {
     }
 
     public static String prompt(String context, int count) {
+        return prompt(context, count, java.util.List.of());
+    }
+
+    /**
+     * The roster prompt, told which names the owner's library already uses so
+     * the new cast does not repeat them (a title before a used name still
+     * counts as a reuse).
+     */
+    public static String prompt(String context, int count, java.util.List<String> takenNames) {
         validateRequest(context, count);
+        String avoid = takenNames == null || takenNames.isEmpty() ? ""
+                : """
+                Names already used by characters the player has — do NOT reuse any of them, and do not
+                reuse their first or last names in combination; a title before a used name ("Professor X"
+                after "X") still counts as a reuse:
+                %s
+                """.formatted(String.join(", ", takenNames));
         return """
             Create ONE coherent ensemble of exactly %d distinct, playable characters for this setting:
             <setting>
@@ -126,8 +142,9 @@ public final class CharacterRosterGenerator {
             Give six base attributes: strength, dexterity, constitution, intelligence, wisdom, and charisma.
             Each is an integer from 1 to 20; 10 is average and the extremes are rare. The scores must match the body, training, and occupation
             already described, and the cast should vary. Do not give everyone high scores.
+            %s
             Do not use placeholders. Return exactly %d characters, all generated as one interrelated roster.
-            """.formatted(count, context.strip(), count);
+            """.formatted(count, context.strip(), avoid, count);
     }
 
     /** Exact array bounds keep the requested count enforceable by structured-output providers. */
@@ -168,6 +185,11 @@ public final class CharacterRosterGenerator {
     }
 
     public static JsonArray parse(String output, String context, int count) {
+        return parse(output, context, count, java.util.List.of());
+    }
+
+    /** Parses a roster, treating {@code takenNames} (the owner's library) as taken too. */
+    public static JsonArray parse(String output, String context, int count, java.util.List<String> takenNames) {
         validateRequest(context, count);
         if (output == null || output.isBlank()) throw new IllegalArgumentException("The model returned an empty roster. Please try again.");
         String clean = output.replaceAll("(?is)<think(?:ing)?>.*?</think(?:ing)?>", "").strip();
@@ -183,6 +205,14 @@ public final class CharacterRosterGenerator {
             throw new IllegalArgumentException("The model returned " + (characters == null ? 0 : characters.size()) + " characters; exactly " + count + " are required. Please generate again.");
         Map<String, Integer> names = new LinkedHashMap<>();
         Map<String, Integer> normalizedNames = new LinkedHashMap<>();
+        // The owner's existing characters hold their names too, so a new
+        // member cannot ship as "Professor Elara Vance" over an Elara Vance.
+        for (String taken : takenNames == null ? java.util.List.<String>of() : takenNames) {
+            if (taken == null || taken.isBlank()) continue;
+            normalizedNames.putIfAbsent(normalizeName(taken), -1);
+            String core = normalizeName(stripTitle(taken));
+            if (!core.isEmpty()) normalizedNames.putIfAbsent(core, -1);
+        }
         List<Set<Integer>> graph = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             JsonObject character;
@@ -388,7 +418,8 @@ public final class CharacterRosterGenerator {
         if (exact != null) return exact;
         String normalized = normalizeName(supplied);
         Integer matched = normalizedNames.get(normalized);
-        if (matched != null) return matched;
+        // Library names are seeded as -1: taken, but not a roster member.
+        if (matched != null) return matched >= 0 ? matched : null;
         // A title or short form is usable only when it identifies one member.
         Integer unique = null;
         for (int i = 0; i < count; i++) {
@@ -409,14 +440,49 @@ public final class CharacterRosterGenerator {
     }
 
     /**
+     * Honorific titles a name can be prefixed with ("Professor Elara Vance"),
+     * which hide that two members are the same person under different labels.
+     */
+    private static final java.util.Set<String> TITLES = java.util.Set.of(
+        "professor", "dr", "doctor", "mr", "mrs", "ms", "miss", "sir", "lady",
+        "lord", "captain", "commander", "sergeant", "lieutenant", "officer",
+        "father", "mother", "sister", "brother", "pastor", "master",
+        "madam", "madame", "dame", "chef", "coach", "dean", "chancellor",
+        "governor", "president", "minister", "baron", "baroness", "count",
+        "countess", "duke", "duchess", "king", "queen", "prince", "princess",
+        "elder", "sheriff", "judge", "general", "colonel", "major", "admiral");
+
+    /**
+     * The name without a leading honorific: "Professor Elara Vance" ->
+     * "elara vance". Titles can stack ("Dr. Professor"), so strip repeatedly.
+     */
+    public static String stripTitle(String name) {
+        String core = name.strip();
+        while (true) {
+            String lower = core.toLowerCase(Locale.ROOT);
+            String stripped = null;
+            for (String title : TITLES) {
+                if (lower.startsWith(title + " ")) { stripped = title + " "; break; }
+                if (lower.startsWith(title + ". ")) { stripped = title + ". "; break; }
+            }
+            if (stripped == null) return core;
+            core = core.substring(stripped.length()).strip();
+        }
+    }
+
+    /**
      * Makes duplicate model names distinct. The first occurrence keeps the
-     * original name; later ones get a role or numeric suffix. The backend owns
-     * this correction so a repeated name cannot discard the whole roster.
+     * original name; later ones get a role or numeric suffix. A title
+     * variant of a name already used ("Professor Elara Vance" after "Elara
+     * Vance") counts as a duplicate, so one cast does not contain the same
+     * person twice under two labels. The backend owns this correction so a
+     * repeated name cannot discard the whole roster.
      */
     private static String uniqueName(JsonObject character, String original, String role,
                                      Map<String, Integer> names, Map<String, Integer> normalizedNames,
                                      int index) {
-        if (!names.containsKey(key(original)) && !normalizedNames.containsKey(normalizeName(original))) {
+        if (!names.containsKey(key(original)) && !normalizedNames.containsKey(normalizeName(original))
+                && !coreNameTaken(original, normalizedNames)) {
             registerName(character, original, names, normalizedNames, index);
             return original;
         }
@@ -498,5 +564,11 @@ public final class CharacterRosterGenerator {
         if (!(value instanceof String text) || text.isBlank()) throw new IllegalArgumentException("A generated character is missing " + field + ". Please generate again.");
         String clean = text.strip(); object.put(field, clean); return clean;
     }
+    /** Whether another member already holds this name's title-stripped core. */
+    private static boolean coreNameTaken(String original, Map<String, Integer> normalizedNames) {
+        String core = normalizeName(stripTitle(original));
+        return !core.isEmpty() && normalizedNames.containsKey(core);
+    }
+
     private static String key(String name) { return name.strip().toLowerCase(Locale.ROOT); }
 }

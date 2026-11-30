@@ -598,10 +598,11 @@ public class QueryResolver {
                             return Uni.createFrom().item(MessagePagination.builder()
                                 .items(Collections.emptyList()).hasMore(false).build());
                         }
-                        query = "SELECT * FROM message WHERE conversationId = ? AND seq < ? AND isDeleted = FALSE ORDER BY seq DESC LIMIT ?";
+                        // The group timeline; private threads load through privateMessages.
+                        query = "SELECT * FROM message WHERE conversationId = ? AND seq < ? AND isDeleted = FALSE AND privateCharacterId IS NULL ORDER BY seq DESC LIMIT ?";
                         params = Tuple.of(conversationId, beforeSeq, limit + 1);
                     } else {
-                        query = "SELECT * FROM message WHERE conversationId = ? AND isDeleted = FALSE ORDER BY seq DESC LIMIT ?";
+                        query = "SELECT * FROM message WHERE conversationId = ? AND isDeleted = FALSE AND privateCharacterId IS NULL ORDER BY seq DESC LIMIT ?";
                         params = Tuple.of(conversationId, limit + 1);
                     }
                     return mysqlPool.preparedQuery(query)
@@ -649,9 +650,10 @@ public class QueryResolver {
                 JOIN conversation c ON m.conversationId = c.conversationGUID
                 LEFT JOIN conversation_participant cp ON c.conversationGUID = cp.conversation_id AND cp.user_id = ?
                 WHERE m.messageUUID = ? AND (c.ownerId = ? OR cp.is_active = true)
+                  AND (m.privateUserId IS NULL OR m.privateUserId = ?)
                 """;
             return mysqlPool.preparedQuery(query)
-                .execute(Tuple.of(userId, messageId.toString(), userId))
+                .execute(Tuple.of(userId, messageId.toString(), userId, userId))
                 .map(rows -> {
                     if (rows.size() > 0) {
                         return mapRowToMessage(rows.iterator().next());
@@ -689,11 +691,13 @@ public class QueryResolver {
             String userId = auth.getUserId().toString();
             String participantJoin = "LEFT JOIN conversation_participant cp ON c.conversationGUID = cp.conversation_id AND cp.user_id = ?";
             StringBuilder whereClause = new StringBuilder();
-            whereClause.append("WHERE (c.ownerId = ? OR cp.is_active = true) AND m.content LIKE ? AND (m.isDeleted = FALSE OR m.isDeleted IS NULL)");
+            whereClause.append("WHERE (c.ownerId = ? OR cp.is_active = true) AND m.content LIKE ? AND (m.isDeleted = FALSE OR m.isDeleted IS NULL)")
+                .append(" AND (m.privateUserId IS NULL OR m.privateUserId = ?)");
             List<Object> params = new ArrayList<>();
             params.add(userId);
             params.add(userId);
             params.add(likePattern);
+            params.add(userId);
 
             if (conversationId != null && !conversationId.isEmpty()) {
                 whereClause.append(" AND m.conversationId = ?");
@@ -1101,11 +1105,11 @@ public class QueryResolver {
                 String msgQuery = """
                     SELECT m.* FROM message m
                     JOIN conversation c ON m.conversationId = c.conversationGUID
-                    WHERE c.ownerId = ?
+                    WHERE c.ownerId = ? AND (m.privateUserId IS NULL OR m.privateUserId = ?)
                     ORDER BY m.seq ASC
                     """;
                 exportChain = exportChain.chain(v -> mysqlPool.preparedQuery(msgQuery)
-                    .execute(Tuple.of(userId))
+                    .execute(Tuple.of(userId, userId))
                     .invoke(msgRows -> msgRows.forEach(row -> messagesList.add(mapRowToMessage(row))))
                     .replaceWithVoid());
             }
@@ -1178,11 +1182,11 @@ public class QueryResolver {
             String msgQuery = """
                 SELECT m.* FROM message m
                 JOIN conversation c ON m.conversationId = c.conversationGUID
-                WHERE c.ownerId = ?
+                WHERE c.ownerId = ? AND (m.privateUserId IS NULL OR m.privateUserId = ?)
                 ORDER BY m.createdAt, m.messageUUID
                 """;
             exportChain = exportChain.chain(v -> mysqlPool.preparedQuery(msgQuery)
-                .execute(Tuple.of(userId))
+                .execute(Tuple.of(userId, userId))
                 .invoke(msgRows -> msgRows.forEach(row -> messagesList.add(mapRowToMessage(row))))
                 .replaceWithVoid());
         }
@@ -1346,6 +1350,7 @@ public class QueryResolver {
         message.setIsStreaming(row.getBoolean("isStreaming"));
         message.setIsInterjection(row.getBoolean("isInterjection"));
         message.setVisibilityOverride(ServiceHelper.safeGetJsonObject(row, "visibilityOverride"));
+        com.eonmux.chatllm.services.MessageVisibility.applyPrivateFields(row, message);
         message.setAgentMetadata(ServiceHelper.safeGetJsonObject(row, "agentMetadata"));
         return message;
     }

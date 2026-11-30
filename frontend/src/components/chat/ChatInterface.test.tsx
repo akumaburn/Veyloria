@@ -40,7 +40,7 @@ vi.mock('./InviteNotifications', () => ({ InviteNotificationBadge: () => null })
 vi.mock('./ChatInput', () => ({
   ChatInput: forwardRef<HTMLTextAreaElement, any>((props, ref) => <>
     <textarea ref={ref} aria-label="message" value={props.value} onChange={e => props.onChange(e.target.value)} />
-    <button onClick={props.onSend}>Send</button>
+    <button onClick={() => props.onSend()}>Send</button>
   </>),
 }));
 

@@ -18,6 +18,8 @@ import com.eonmux.chatllm.map.StageService;
 import com.eonmux.chatllm.map.models.GenerationConfig;
 import com.eonmux.chatllm.models.Settings;
 import com.eonmux.chatllm.services.GroupChatService;
+import com.eonmux.chatllm.services.MessageVisibility;
+import com.eonmux.chatllm.services.PrivateMessageChannels;
 import com.eonmux.chatllm.services.InventoryService;
 import com.eonmux.chatllm.services.SSEStreamBuffer;
 import com.eonmux.chatllm.services.StreamingMessageBuffer;
@@ -140,6 +142,9 @@ public class LLMBridge {
     @Inject
     GroupChatService groupChatService;
 
+    @Inject
+    com.eonmux.chatllm.services.PrivateInitiativeService privateInitiativeService;
+
     // ---------- Instance state (manually managed, not CDI) ----------
 
     private ModelServerPool serverPool;
@@ -168,6 +173,15 @@ public class LLMBridge {
     // Track request IDs that were cancelled
     private final Map<String, String> scheduledGroupTurns = new ConcurrentHashMap<>();
     private final Map<String, String> activeGroupTurns = new ConcurrentHashMap<>();
+    // Private replies being generated: assistant message id -> the player who
+    // receives them. Their frames go to that player's private channel only.
+    private final Map<String, PrivateStream> privateStreams = new ConcurrentHashMap<>();
+
+    /** A private reply being generated: its conversation and the one player who receives it. */
+    private record PrivateStream(String conversationId, String userId) {}
+    // Private threads with a reply already queued (conversation:character:user).
+    // A later message in the same thread is read by that queued reply.
+    private final Set<String> queuedPrivateReplies = ConcurrentHashMap.newKeySet();
 
     private final Set<String> cancelledRequestIds = ConcurrentHashMap.newKeySet();
 
@@ -320,6 +334,7 @@ public class LLMBridge {
         consumers.add(bus.<JsonObject>consumer("llm.statistics").handler(this::handleGetStatistics));
         consumers.add(bus.<JsonObject>consumer("llm.stop").handler(this::handleStopGeneration));
         consumers.add(bus.<JsonObject>consumer("group.character.respond").handler(this::handleGroupCharacterRespond));
+        consumers.add(bus.<JsonObject>consumer(PrivateMessageChannels.RESPOND).handler(this::handlePrivateCharacterRespond));
         consumers.add(bus.<JsonObject>consumer("group.conversation.paused").handler(this::handleGroupPause));
         consumers.add(bus.<JsonObject>consumer("roleplay.session.init").handler(this::handleRoleplaySessionInit));
         consumers.add(bus.<JsonObject>consumer("llm.agent.completion").handler(this::handleAgentCompletion));
@@ -699,6 +714,261 @@ public class LLMBridge {
     }
 
     // =======================================================================
+    // private.character.respond
+    // =======================================================================
+
+    /**
+     * Generate a character's private reply to one player, or its opening line
+     * when the character starts the conversation ({@code opening} carries its
+     * reason). The reply streams to that player's private channel only, is
+     * saved into the private thread, and leaves the group turn untouched.
+     */
+    private void handlePrivateCharacterRespond(Message<JsonObject> event) {
+        JsonObject request = event.body();
+        String conversationId = request.getString("conversationId");
+        String characterId = request.getString("characterId");
+        String userId = request.getString("userId");
+        String opening = request.getString("opening");
+        // One queued reply per thread reads every message sent before it
+        // starts; one pending opening per conversation, until it is saved.
+        String threadKey = opening == null
+                ? conversationId + ":" + characterId + ":" + userId
+                : conversationId + ":opening";
+        if (!queuedPrivateReplies.add(threadKey)) {
+            if (event.replyAddress() != null) event.reply(new JsonObject().put("accepted", false));
+            return;
+        }
+        if (event.replyAddress() != null) event.reply(new JsonObject().put("accepted", true));
+        totalRequests.incrementAndGet();
+        String assistantMessageId = UUID.randomUUID().toString();
+
+        queueLlmRequest(() -> {
+            // From here on a new private message needs a reply of its own.
+            if (opening == null) queuedPrivateReplies.remove(threadKey);
+            privateStreams.put(assistantMessageId, new PrivateStream(conversationId, userId));
+            String[] characterName = {null};
+            requirePrivateTurnAllowed(conversationId, characterId, userId)
+                    .chain(() -> fetchCharacterById(characterId))
+                    .chain(character -> {
+                        if (character == null) {
+                            return Uni.createFrom().<JsonObject>failure(
+                                    new IllegalStateException("Character not found: " + characterId));
+                        }
+                        characterName[0] = character.getName();
+                        return privateTurnContext(conversationId, character, userId, opening);
+                    })
+                    .chain(context -> streamPrivateReply(context, conversationId, userId, assistantMessageId,
+                            characterId, characterName[0]))
+                    .chain(result -> {
+                        String reply = stripCharacterPrefix(
+                                normalizeRoleplayMarkup(stripReasoning(result.getString("content"))), characterName[0]);
+                        if (reply == null || reply.isBlank()) {
+                            return Uni.createFrom().<Void>failure(new IllegalStateException("Empty private reply"));
+                        }
+                        JsonObject stats = result.getJsonObject("generationStats");
+                        return savePrivateCharacterMessage(conversationId, assistantMessageId, characterId,
+                                characterName[0], userId, reply, stats, opening != null)
+                                .invoke(() -> publishPrivateReplySaved(conversationId, userId, assistantMessageId,
+                                        characterId, characterName[0], reply, stats));
+                    })
+                    .subscribe().with(
+                            saved -> {
+                                privateStreams.remove(assistantMessageId);
+                                if (opening != null) queuedPrivateReplies.remove(threadKey);
+                                successfulRequests.incrementAndGet();
+                                llmRequestComplete();
+                            },
+                            error -> {
+                                failedRequests.incrementAndGet();
+                                log.warn("[private-respond] {} could not answer privately in {}: {}",
+                                        characterName[0] != null ? characterName[0] : characterId, conversationId,
+                                        error.getMessage());
+                                // The player asked for a reply and is told it failed; an
+                                // opening they never asked for just does not happen.
+                                if (opening == null) {
+                                    publishStreamingError(conversationId, assistantMessageId,
+                                            error instanceof PrivateTurnUnavailable
+                                                    ? error.getMessage() : "Couldn't get a private reply. Try again.",
+                                            characterName[0], characterId);
+                                }
+                                privateStreams.remove(assistantMessageId);
+                                if (opening != null) queuedPrivateReplies.remove(threadKey);
+                                llmRequestComplete();
+                            });
+        });
+    }
+
+    /** A private turn that can no longer run; its message is shown to the player. */
+    private static final class PrivateTurnUnavailable extends RuntimeException {
+        PrivateTurnUnavailable(String message) {
+            super(message, null, false, false);
+        }
+    }
+
+    /**
+     * Presence and access are checked when the message is sent, but the reply
+     * may wait behind group turns, so both are checked again when it runs.
+     */
+    private Uni<Void> requirePrivateTurnAllowed(String conversationId, String characterId, String userId) {
+        return mysqlPool.preparedQuery("""
+                SELECT ch.name,
+                       (cc.isActive = TRUE AND (cc.isIntroduced = TRUE OR cc.isIntroduced IS NULL)) AS present,
+                       (c.ownerId = ? OR EXISTS (SELECT 1 FROM conversation_participant cp
+                            WHERE cp.conversation_id = c.conversationGUID AND cp.user_id = ?
+                              AND cp.is_active = TRUE)) AS allowed
+                FROM conversation c
+                JOIN conversation_character cc ON cc.conversationId = c.conversationGUID AND cc.characterId = ?
+                JOIN `character` ch ON ch.characterUUID = cc.characterId
+                WHERE c.conversationGUID = ?
+                """)
+                .execute(Tuple.of(userId, userId, characterId, conversationId))
+                .chain(rows -> {
+                    if (rows.size() == 0) {
+                        return Uni.createFrom().failure(new PrivateTurnUnavailable("That character has left."));
+                    }
+                    Row row = rows.iterator().next();
+                    if (!Boolean.TRUE.equals(asBoolean(row.getValue("allowed")))) {
+                        return Uni.createFrom().failure(new PrivateTurnUnavailable("You no longer have access to this story."));
+                    }
+                    if (!Boolean.TRUE.equals(asBoolean(row.getValue("present")))) {
+                        return Uni.createFrom().failure(new PrivateTurnUnavailable(
+                                row.getString("name") + " has left the scene and can't answer now."));
+                    }
+                    return Uni.createFrom().voidItem();
+                });
+    }
+
+    private static Boolean asBoolean(Object value) {
+        if (value instanceof Boolean bool) return bool;
+        if (value instanceof Number number) return number.intValue() != 0;
+        return null;
+    }
+
+    /** Everything a private turn's prompt needs: the system prompt and the conversation. */
+    private Uni<JsonObject> privateTurnContext(String conversationId, com.eonmux.chatllm.models.Character character,
+                                               String userId, String opening) {
+        String characterId = character.getId().toString();
+        String characterName = character.getName();
+        return Uni.combine().all().unis(
+                        getCharacterHistory(conversationId, characterId),
+                        worldStateService.getWorldContextForPrompt(conversationId)
+                                .onFailure().recoverWithItem(new JsonObject()),
+                        inventoryService.getInventory(conversationId, characterId)
+                                .onFailure().recoverWithItem(java.util.Collections.emptyList()),
+                        affinityContext(userId, characterId, conversationId),
+                        alignmentContext(userId, characterId, characterName, conversationId),
+                        castPresenceContext(conversationId),
+                        resolveUserDisplayName(userId, null))
+                .asTuple()
+                .map(tuple -> {
+                    String playerName = tuple.getItem7();
+                    StringBuilder system = new StringBuilder(character.getFullSystemPrompt())
+                            .append(tuple.getItem4()).append(tuple.getItem5());
+                    appendSurroundings(system, tuple.getItem2(), inventorySummary(tuple.getItem3()));
+                    system.append(PrivateTurnPrompt.rules(characterName, playerName, character.getVoiceAnchor(),
+                            tuple.getItem6().getString("text", ""), opening));
+                    return new JsonObject()
+                            .put("systemPrompt", system.toString())
+                            .put("messages", PrivateTurnPrompt.conversation(tuple.getItem1(), characterId,
+                                    userId, playerName, opening));
+                });
+    }
+
+    private Uni<JsonObject> streamPrivateReply(JsonObject context, String conversationId, String userId,
+                                               String assistantMessageId, String characterId,
+                                               String characterName) {
+        String systemPrompt = context.getString("systemPrompt");
+        JsonArray conversation = context.getJsonArray("messages");
+        if (config.isLlmExternalServer()) {
+            JsonArray messages = new JsonArray()
+                    .add(new JsonObject().put("role", "system").put("content", systemPrompt))
+                    .addAll(conversation);
+            return getUserLLMSettings(userId).chain(llmSettings -> generateExternalStreamingResponse(messages,
+                    conversationId, userId, assistantMessageId, null, characterId, characterName, llmSettings));
+        }
+        return getUserLLMSettings(userId).chain(llmSettings -> {
+            String template = llmSettings != null && llmSettings.getPromptTemplate() != null
+                    && !llmSettings.getPromptTemplate().isEmpty()
+                    ? llmSettings.getPromptTemplate().toUpperCase() : currentTemplate;
+            PromptBuilder builder = new PromptBuilder(template);
+            builder.setReasoningEffort(config.getLlmGptOssReasoningEffort());
+            builder.setSystemPrompt(systemPrompt);
+            for (int i = 0; i < conversation.size(); i++) {
+                JsonObject message = conversation.getJsonObject(i);
+                if ("assistant".equals(message.getString("role"))) builder.addAssistantMessage(message.getString("content"));
+                else builder.addUserMessage(message.getString("content"));
+            }
+            return generateStreamingResponseWithCharacter(builder.build(), conversationId, userId,
+                    assistantMessageId, null, characterId, characterName);
+        });
+    }
+
+    private Uni<Void> savePrivateCharacterMessage(String conversationId, String messageId, String characterId,
+                                                  String characterName, String userId, String content,
+                                                  JsonObject stats, boolean opening) {
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        String metadata = opening ? new JsonObject().put("privateOpening", true).encode() : null;
+        return mysqlPool.preparedQuery("""
+                INSERT INTO message (messageUUID, conversationId, characterId, content, role, displayName,
+                                     privateCharacterId, privateUserId, agentMetadata,
+                                     promptTokens, completionTokens, promptEvalMs, generationMs,
+                                     totalTimeMs, tokensPerSecond, createdAt, updatedAt)
+                VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """)
+                .execute(Tuple.tuple()
+                        .addValue(messageId).addValue(conversationId).addValue(characterId)
+                        .addValue(content).addValue(characterName != null ? characterName : "Character")
+                        .addValue(characterId).addValue(userId).addValue(metadata)
+                        .addValue(stats != null ? stats.getInteger("promptTokens", 0) : 0)
+                        .addValue(stats != null ? stats.getInteger("completionTokens", 0) : 0)
+                        .addValue(stats != null ? stats.getInteger("promptEvalMs", 0) : 0)
+                        .addValue(stats != null ? stats.getInteger("generationMs", 0) : 0)
+                        .addValue(stats != null ? stats.getInteger("totalTimeMs", 0) : 0)
+                        .addValue(stats != null ? stats.getDouble("tokensPerSecond", 0.0) : 0.0)
+                        .addValue(now).addValue(now))
+                .replaceWithVoid();
+    }
+
+    /**
+     * The completion frame of a private reply, sent once the reply is saved so
+     * a client that reloads the thread on completion finds it. It carries the
+     * saved text, which may differ from the streamed text after cleanup.
+     */
+    private void publishPrivateReplySaved(String conversationId, String userId, String messageId,
+                                          String characterId, String characterName, String content,
+                                          JsonObject stats) {
+        JsonObject frame = new JsonObject()
+                .put("messageId", messageId)
+                .put("content", "")
+                .put("streamingContent", content)
+                .put("role", "ASSISTANT")
+                .put("isComplete", true)
+                .put("tokenCount", stats != null ? stats.getInteger("completionTokens", 0) : 0)
+                .put("createdAt", Instant.now().toString())
+                .put("displayName", characterName)
+                .put("conversationId", conversationId)
+                .put("characterId", characterId);
+        if (stats != null) frame.put("generationStats", stats);
+        vertx.eventBus().publish(PrivateMessageChannels.stream(conversationId, userId), frame);
+    }
+
+    private boolean privateStreamActiveIn(String conversationId) {
+        return privateStreams.values().stream().anyMatch(stream -> stream.conversationId().equals(conversationId));
+    }
+
+    private boolean isPrivateStream(String messageId) {
+        return messageId != null && privateStreams.containsKey(messageId);
+    }
+
+    /** The group stream, or the receiving player's private stream for a private reply. */
+    private String streamChannelFor(String conversationId, String messageId) {
+        PrivateStream privateStream = messageId == null ? null : privateStreams.get(messageId);
+        return privateStream != null
+                ? PrivateMessageChannels.stream(conversationId, privateStream.userId())
+                : "conversation:" + conversationId + ":message-stream";
+    }
+
+    // =======================================================================
     // group.character.respond
     // =======================================================================
 
@@ -745,7 +1015,9 @@ public class LLMBridge {
                                         : ((characterSystemPrompt != null && !characterSystemPrompt.isEmpty())
                                                 ? characterSystemPrompt : getDefaultSystemPrompt());
 
-                                Uni<JsonArray> historyFuture = getConversationHistory(conversationId);
+                                // Only what this character witnessed or was told in private.
+                                Uni<JsonArray> historyFuture = getCharacterHistory(conversationId, characterId)
+                                        .map(PrivateTurnPrompt::forGroupTurn);
                                 Uni<JsonObject> worldCtxFuture = worldStateService
                                         .getWorldContextForPrompt(conversationId)
                                         .onFailure().recoverWithItem(new JsonObject());
@@ -799,19 +1071,7 @@ public class LLMBridge {
                                             java.util.List<com.eonmux.chatllm.models.CharacterInventory> inv =
                                                     tuple.getItem3();
 
-                                            StringBuilder invSummary = new StringBuilder();
-                                            if (inv != null && !inv.isEmpty()) {
-                                                for (var item : inv) {
-                                                    invSummary.append("- ").append(item.getItemName());
-                                                    if (item.getQuantity() != null && item.getQuantity() > 1) {
-                                                        invSummary.append(" x").append(item.getQuantity());
-                                                    }
-                                                    if (Boolean.TRUE.equals(item.getIsEquipped())) {
-                                                        invSummary.append(" [equipped]");
-                                                    }
-                                                    invSummary.append("\n");
-                                                }
-                                            }
+                                            String invSummary = inventorySummary(inv);
 
                                             GroupChatService.PlayerTurn playerTurn = tuple.getItem8();
                                             JsonObject turnInfo = tuple.getItem9();
@@ -838,6 +1098,9 @@ public class LLMBridge {
                                                         + "Never write \"the player\" or \"the user\".\n"
                                                         + castPresence;
                                             }
+                                            if (PrivateTurnPrompt.hasPrivateLines(history)) {
+                                                castPresence = PrivateTurnPrompt.GROUP_TURN_RULE + "\n" + castPresence;
+                                            }
                                             List<String> staleImages = recentImages(history);
                                             if (!staleImages.isEmpty()) {
                                                 castPresence = "The last two turns already used these images: "
@@ -850,7 +1113,7 @@ public class LLMBridge {
                                                     .put("systemPrompt", fullSystemPrompt + tuple.getItem4()
                                                             + tuple.getItem5())
                                                     .put("worldState", worldCtx)
-                                                    .put("inventory", invSummary.toString())
+                                                    .put("inventory", invSummary)
                                                     .put("castPresence", castPresence)
                                                     .put("stage", tuple.getItem7())
                                                     .put("playerTurn", playerTurn)
@@ -1630,6 +1893,11 @@ public class LLMBridge {
     // when this frame arrives after a successful stream completion.
     private void publishStreamingError(String conversationId, String assistantMessageId,
                                        String errorMessage, String displayName) {
+        publishStreamingError(conversationId, assistantMessageId, errorMessage, displayName, null);
+    }
+
+    private void publishStreamingError(String conversationId, String assistantMessageId,
+                                       String errorMessage, String displayName, String characterId) {
         if (conversationId == null || conversationId.isEmpty()) return;
         JsonObject errorChunk = new JsonObject()
                 .put("messageId", assistantMessageId != null ? assistantMessageId : UUID.randomUUID().toString())
@@ -1644,8 +1912,9 @@ public class LLMBridge {
         if (displayName != null && !displayName.isEmpty()) {
             errorChunk.put("displayName", displayName);
         }
+        if (characterId != null) errorChunk.put("characterId", characterId);
         try {
-            vertx.eventBus().publish("conversation:" + conversationId + ":message-stream", errorChunk);
+            vertx.eventBus().publish(streamChannelFor(conversationId, assistantMessageId), errorChunk);
         } catch (Exception ex) {
             log.warn("Failed to publish streaming error frame for {}: {}", conversationId, ex.getMessage());
         }
@@ -1653,6 +1922,13 @@ public class LLMBridge {
 
     private void handleCancellation(String conversationId, String reason) {
         if (progressService != null) progressService.cancel(conversationId);
+        // Stop, pause and rewinds act on the group. Generation is serialized
+        // globally, so while a private reply streams no group turn does, and
+        // the stream registered for this conversation is that private reply.
+        if (privateStreamActiveIn(conversationId)) {
+            log.info("Not cancelling a private reply in {}: {}", conversationId, reason);
+            return;
+        }
         SSEStreamBuffer buffer = activeBuffers.remove(conversationId);
         EventSource existingStream = activeStreams.remove(conversationId);
         if (existingStream != null || buffer != null) {
@@ -1806,9 +2082,9 @@ public class LLMBridge {
         return mysqlPool.preparedQuery("""
                 INSERT INTO message (messageUUID, conversationId, characterId, content, role, displayName,
                                      promptTokens, completionTokens, promptEvalMs, generationMs,
-                                     totalTimeMs, tokensPerSecond, createdAt, updatedAt)
-                VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """)
+                                     totalTimeMs, tokensPerSecond, createdAt, updatedAt, audience)
+                VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?, """
+                        + MessageVisibility.AUDIENCE_SNAPSHOT + ")")
                 .execute(Tuple.tuple()
                         .addValue(messageId).addValue(conversationId).addValue(characterId)
                         .addValue(cleanedContent)
@@ -1816,7 +2092,7 @@ public class LLMBridge {
                         .addValue(promptTokens).addValue(completionTokens)
                         .addValue(promptEvalMs).addValue(generationMs)
                         .addValue(totalTimeMs).addValue(tps)
-                        .addValue(now).addValue(now))
+                        .addValue(now).addValue(now).addValue(conversationId))
                 .map(v -> new JsonObject()
                         .put("id", messageId).put("conversationId", conversationId)
                         .put("characterId", characterId).put("content", cleanedContent)
@@ -1843,8 +2119,9 @@ public class LLMBridge {
     private Uni<Void> runAgentPipeline(String conversationId) {
         return mysqlPool.preparedQuery(
                 "SELECT messageUUID, content, (SELECT m.messageUUID FROM message m "
-                        + "WHERE m.conversationId = message.conversationId AND m.role = 'assistant' AND m.isDeleted = FALSE ORDER BY m.seq DESC LIMIT 1) AS roundLastMessageId FROM message "
-                        + "WHERE conversationId = ? AND role = 'user' AND isDeleted = FALSE "
+                        + "WHERE m.conversationId = message.conversationId AND m.role = 'assistant' AND m.isDeleted = FALSE "
+                        + "AND m.privateCharacterId IS NULL ORDER BY m.seq DESC LIMIT 1) AS roundLastMessageId FROM message "
+                        + "WHERE conversationId = ? AND role = 'user' AND isDeleted = FALSE AND privateCharacterId IS NULL "
                         + "ORDER BY seq DESC LIMIT 1")
                 .execute(Tuple.of(conversationId))
                 .chain(rows -> {
@@ -2043,9 +2320,11 @@ public class LLMBridge {
                 WHERE c.conversationGUID = ? AND c.groupState = 'CHARACTER_RESPONDING'
                   AND c.currentSpeakerId IS NULL
                   AND (SELECT m.messageUUID FROM message m WHERE m.conversationId = c.conversationGUID
-                       AND m.role = 'user' AND m.isDeleted = FALSE ORDER BY m.seq DESC LIMIT 1) = ?
+                       AND m.role = 'user' AND m.isDeleted = FALSE AND m.privateCharacterId IS NULL
+                       ORDER BY m.seq DESC LIMIT 1) = ?
                   AND (SELECT m.messageUUID FROM message m WHERE m.conversationId = c.conversationGUID
-                       AND m.role = 'assistant' AND m.isDeleted = FALSE ORDER BY m.seq DESC LIMIT 1) = ?
+                       AND m.role = 'assistant' AND m.isDeleted = FALSE AND m.privateCharacterId IS NULL
+                       ORDER BY m.seq DESC LIMIT 1) = ?
                 """).execute(Tuple.of(conversationId, triggerMessageId, boundaryId)).map(rows -> rows.size() > 0);
     }
 
@@ -2056,9 +2335,11 @@ public class LLMBridge {
                         + "AND currentSpeakerId IS NULL AND lastSpeakerId = ?")
                 .execute(Tuple.of(conversationId, lastSpeakerId))
                 .invoke(rows -> {
-                    if (rows.rowCount() > 0) vertx.eventBus().publish("group:" + conversationId + ":state-changed",
+                    if (rows.rowCount() == 0) return;
+                    vertx.eventBus().publish("group:" + conversationId + ":state-changed",
                         new JsonObject().put("conversationId", conversationId)
                             .put("groupState", "WAITING_FOR_USER").put("lastSpeakerId", lastSpeakerId));
+                    privateInitiativeService.considerAfterRound(conversationId);
                 }).replaceWithVoid();
     }
 
@@ -2119,6 +2400,7 @@ public class LLMBridge {
     void handleGenerateCharacter(Message<JsonObject> message) {
         JsonObject request = message.body();
         String userPrompt = request.getString("prompt");
+        String userId = request.getString("userId");
 
         if (userPrompt == null || userPrompt.trim().isEmpty()) {
             message.fail(400, "Character generation prompt is required");
@@ -2126,16 +2408,20 @@ public class LLMBridge {
         }
 
         Integer rosterCount = request.getInteger("rosterCount");
+        java.util.List<String> takenNames = existingCharacterNames(userId);
         String prompt;
         try {
-            prompt = rosterCount == null ? buildCharacterGenerationPrompt(userPrompt)
-                    : CharacterRosterGenerator.prompt(userPrompt, rosterCount);
+            prompt = rosterCount == null
+                    ? buildCharacterGenerationPrompt(userPrompt, takenNames)
+                    : CharacterRosterGenerator.prompt(userPrompt, rosterCount, takenNames);
         } catch (IllegalArgumentException error) {
             message.fail(400, error.getMessage());
             return;
         }
         int outputTokens = rosterCount == null ? 8192 : 4096 + rosterCount * 1800;
-        float temperature = request.getFloat("temperature", 0.7f);
+        double temperature = request.getDouble("temperature", (double) config.getLlmTemperature());
+        double topP = request.getDouble("topP", (double) config.getLlmTopP());
+        int topK = request.getInteger("topK", config.getLlmTopK());
 
         if (config.isLlmExternalServer()) {
             JsonArray messagesArray = new JsonArray()
@@ -2144,6 +2430,8 @@ public class LLMBridge {
                     .put("model", config.getLlmExternalModel())
                     .put("messages", messagesArray)
                     .put("temperature", temperature)
+                    .put("top_p", topP)
+                    .put("top_k", topK)
                     .put("max_tokens", outputTokens)
                     .put("stream", false);
 
@@ -2191,7 +2479,7 @@ public class LLMBridge {
                                     String content = (choices != null && !choices.isEmpty())
                                             ? choices.getJsonObject(0).getJsonObject("message").getString("content", "")
                                             : "";
-                                    handleCharacterGenResult(message, content, userPrompt, rosterCount);
+                                    handleCharacterGenResult(message, content, userPrompt, rosterCount, takenNames);
                                 } else {
                                     log.error("External API returned error {} for character generation: {}",
                                             response.code(), body);
@@ -2220,6 +2508,8 @@ public class LLMBridge {
             JsonObject params = new JsonObject()
                     .put("prompt", prompt)
                     .put("temperature", temperature)
+                    .put("top_p", topP)
+                    .put("top_k", topK)
                     .put("max_tokens", outputTokens)
                     .put("stream", false);
 
@@ -2243,7 +2533,7 @@ public class LLMBridge {
                             response -> {
                                 if (response.statusCode() == 200) {
                                     String content = response.bodyAsJsonObject().getString("content", "");
-                                    handleCharacterGenResult(message, content, userPrompt, rosterCount);
+                                    handleCharacterGenResult(message, content, userPrompt, rosterCount, takenNames);
                                 } else {
                                     log.error("LLM server returned error status {} for character generation",
                                             response.statusCode());
@@ -2260,19 +2550,21 @@ public class LLMBridge {
         }
     }
 
-    private void handleCharacterGenResult(Message<JsonObject> message, String content, String userPrompt, Integer rosterCount) {
+    private void handleCharacterGenResult(Message<JsonObject> message, String content, String userPrompt,
+                                          Integer rosterCount, java.util.List<String> takenNames) {
         if (content == null || content.trim().isEmpty()) {
             log.error("Character generation returned empty content for prompt: {}", userPrompt);
             message.fail(500, "LLM returned empty response");
         } else {
             try {
                 if (rosterCount != null) {
-                    JsonArray roster = CharacterRosterGenerator.parse(content, userPrompt, rosterCount);
+                    JsonArray roster = CharacterRosterGenerator.parse(content, userPrompt, rosterCount, takenNames);
                     message.reply(new JsonObject().put("characters", roster));
                     log.info("Generated an interconnected character roster ({} members)", rosterCount);
                     return;
                 }
                 JsonObject parsedCharacter = parseGeneratedCharacter(content);
+                ensureFreshName(parsedCharacter, takenNames);
                 log.info("Successfully generated character: {}",
                         parsedCharacter.getString("name", "unknown"));
                 message.reply(parsedCharacter);
@@ -2337,7 +2629,8 @@ public class LLMBridge {
                                                        String characterId, String characterName,
                                                        Settings.LLMSettings llmSettings,
                                                        ModelServerInstance modelServer) {
-        if (characterId != null && !assistantMessageId.equals(activeGroupTurns.get(conversationId))) {
+        if (characterId != null && !isPrivateStream(assistantMessageId)
+                && !assistantMessageId.equals(activeGroupTurns.get(conversationId))) {
             return Uni.createFrom().failure(new IllegalStateException("Turn was cancelled before streaming started"));
         }
         return Uni.createFrom().<JsonObject>emitter(emitter -> {
@@ -2348,8 +2641,9 @@ public class LLMBridge {
             final AtomicBoolean stopReceived = new AtomicBoolean(false);
             final AtomicBoolean completed = new AtomicBoolean(false);
 
-            String streamChannel = "conversation:" + conversationId + ":message-stream";
-            String typingChannel = "typing.indicator." + conversationId;
+            String streamChannel = streamChannelFor(conversationId, assistantMessageId);
+            // A private reply must not tell the group that the character is typing.
+            String typingChannel = isPrivateStream(assistantMessageId) ? null : "typing.indicator." + conversationId;
             String createdAt = Instant.now().toString();
             String displayName = characterName != null ? characterName : "Assistant";
 
@@ -2370,7 +2664,7 @@ public class LLMBridge {
             final long SYNC_INTERVAL_MS = 500;
 
             publishTyping(typingChannel, conversationId, displayName, true);
-            messageBuffer.startStreaming(conversationId, assistantMessageId, createdAt);
+            if (!isPrivateStream(assistantMessageId)) messageBuffer.startStreaming(conversationId, assistantMessageId, createdAt);
 
             JsonObject startChunk = new JsonObject()
                     .put("messageId", assistantMessageId).put("content", "").put("role", "ASSISTANT")
@@ -2446,11 +2740,12 @@ public class LLMBridge {
                                     .put("generationStats", estimatedStats);
                             if (characterId != null) completeChunk.put("characterId", characterId);
 
-                            vertx.eventBus().publish(streamChannel, completeChunk);
+                            // A private reply completes once it is saved; see publishPrivateReplySaved.
+                            if (!isPrivateStream(assistantMessageId)) vertx.eventBus().publish(streamChannel, completeChunk);
                             log.debug("Published completion without stop signal for conversation {}",
                                     conversationId);
 
-                            messageBuffer.completeStreaming(conversationId, finalContent,
+                            if (!isPrivateStream(assistantMessageId)) messageBuffer.completeStreaming(conversationId, finalContent,
                                     (int) tokenCount.get());
 
                             if (completed.compareAndSet(false, true)) {
@@ -2482,7 +2777,7 @@ public class LLMBridge {
                             log.error("SSE connection failed for {}", conversationId, error);
                         }
 
-                        messageBuffer.failStreaming(conversationId, userMessage);
+                        if (!isPrivateStream(assistantMessageId)) messageBuffer.failStreaming(conversationId, userMessage);
                         publishTyping(typingChannel, conversationId, displayName, false);
 
                         JsonObject errorChunk = new JsonObject()
@@ -2537,7 +2832,7 @@ public class LLMBridge {
                     if (buf != null) buf.cancel();
                     activeStreams.remove(conversationId);
                     String timeoutMsg = "LLM response timed out";
-                    messageBuffer.failStreaming(conversationId, timeoutMsg);
+                    if (!isPrivateStream(assistantMessageId)) messageBuffer.failStreaming(conversationId, timeoutMsg);
                     publishTyping(typingChannel, conversationId, displayName, false);
                     // Publish a completion signal so the frontend subscription doesn't
                     // hang until the client-side 130 s watchdog fires.
@@ -2623,7 +2918,7 @@ public class LLMBridge {
                 long currentTokens = tokenCount.incrementAndGet();
 
                 if (!processedContent.isEmpty()) {
-                    messageBuffer.appendContent(conversationId, processedContent, (int) currentTokens);
+                    if (!isPrivateStream(assistantMessageId)) messageBuffer.appendContent(conversationId, processedContent, (int) currentTokens);
 
                     long now = System.currentTimeMillis();
                     boolean shouldPublish = now - lastPublishTime[0] >= publishIntervalMs;
@@ -2718,17 +3013,8 @@ public class LLMBridge {
      * single-character roleplay path reach this method, and the chat client
      * renders the asterisk form as italics.
      */
-    private static void appendGroupContext(StringBuilder prompt, String characterName, String voice,
-                                           JsonObject worldState, String inventory,
-                                           String castPresence, StageContext stage,
-                                           GroupChatService.PlayerTurn playerTurn,
-                                           boolean finalTurn) {
-        if (characterName == null || characterName.isEmpty()) return;
-
-        if (stage != null && stage.isPresent()) {
-            prompt.append(StagePrompt.format(stage, StagePrompt.Audience.CHARACTER));
-        }
-
+    /** Where the character is and what it carries, shared by group and private turns. */
+    private static void appendSurroundings(StringBuilder prompt, JsonObject worldState, String inventory) {
         if (worldState != null && !worldState.isEmpty()) {
             prompt.append("\n\n=== CURRENT SURROUNDINGS ===\n");
             appendIfPresent(prompt, "Location", worldState.getString("currentLocation"));
@@ -2747,6 +3033,20 @@ public class LLMBridge {
         if (inventory != null && !inventory.isBlank()) {
             prompt.append("\n=== YOUR INVENTORY ===\n").append(inventory);
         }
+    }
+
+    private static void appendGroupContext(StringBuilder prompt, String characterName, String voice,
+                                           JsonObject worldState, String inventory,
+                                           String castPresence, StageContext stage,
+                                           GroupChatService.PlayerTurn playerTurn,
+                                           boolean finalTurn) {
+        if (characterName == null || characterName.isEmpty()) return;
+
+        if (stage != null && stage.isPresent()) {
+            prompt.append(StagePrompt.format(stage, StagePrompt.Audience.CHARACTER));
+        }
+
+        appendSurroundings(prompt, worldState, inventory);
 
         prompt.append("\n=== GROUP SCENE ===\n")
                 .append("You are ").append(characterName).append(" in an ongoing ensemble scene.\n")
@@ -3109,7 +3409,8 @@ public class LLMBridge {
                                                               JsonObject userSettings, String characterId,
                                                               String characterName,
                                                               Settings.LLMSettings llmSettings) {
-        if (characterId != null && !assistantMessageId.equals(activeGroupTurns.get(conversationId))) {
+        if (characterId != null && !isPrivateStream(assistantMessageId)
+                && !assistantMessageId.equals(activeGroupTurns.get(conversationId))) {
             return Uni.createFrom().failure(new IllegalStateException("Turn was cancelled before streaming started"));
         }
         return Uni.createFrom().<JsonObject>emitter(emitter -> {
@@ -3120,8 +3421,9 @@ public class LLMBridge {
             final AtomicBoolean doneReceived = new AtomicBoolean(false);
             final AtomicBoolean completed = new AtomicBoolean(false);
 
-            String streamChannel = "conversation:" + conversationId + ":message-stream";
-            String typingChannel = "typing.indicator." + conversationId;
+            String streamChannel = streamChannelFor(conversationId, assistantMessageId);
+            // A private reply must not tell the group that the character is typing.
+            String typingChannel = isPrivateStream(assistantMessageId) ? null : "typing.indicator." + conversationId;
             String createdAt = Instant.now().toString();
             String displayName = characterName != null ? characterName : "Assistant";
 
@@ -3141,7 +3443,7 @@ public class LLMBridge {
             final long SYNC_INTERVAL_MS = 500;
 
             publishTyping(typingChannel, conversationId, displayName, true);
-            messageBuffer.startStreaming(conversationId, assistantMessageId, createdAt);
+            if (!isPrivateStream(assistantMessageId)) messageBuffer.startStreaming(conversationId, assistantMessageId, createdAt);
 
             JsonObject startChunk = new JsonObject()
                     .put("messageId", assistantMessageId).put("content", "").put("role", "ASSISTANT")
@@ -3177,6 +3479,9 @@ public class LLMBridge {
                 if (userSettings.containsKey("topP")) {
                     params.put("top_p", userSettings.getDouble("topP"));
                 }
+                if (userSettings.containsKey("topK")) {
+                    params.put("top_k", userSettings.getInteger("topK"));
+                }
             }
 
             try {
@@ -3186,7 +3491,7 @@ public class LLMBridge {
                 activeStreams.remove(conversationId);
                 activeBuffers.remove(conversationId);
                 publishTyping(typingChannel, conversationId, displayName, false);
-                messageBuffer.failStreaming(conversationId, error.getMessage());
+                if (!isPrivateStream(assistantMessageId)) messageBuffer.failStreaming(conversationId, error.getMessage());
                 publishStreamingError(conversationId, assistantMessageId, error.getMessage(), displayName);
                 emitter.fail(error);
                 return;
@@ -3268,8 +3573,9 @@ public class LLMBridge {
                                 .put("generationStats", generationStats);
                         if (characterId != null) completeChunk.put("characterId", characterId);
 
-                        vertx.eventBus().publish(streamChannel, completeChunk);
-                        messageBuffer.completeStreaming(conversationId, finalContent,
+                        // A private reply completes once it is saved; see publishPrivateReplySaved.
+                        if (!isPrivateStream(assistantMessageId)) vertx.eventBus().publish(streamChannel, completeChunk);
+                        if (!isPrivateStream(assistantMessageId)) messageBuffer.completeStreaming(conversationId, finalContent,
                                 (int) tokenCount.get());
 
                         totalTokensGenerated.addAndGet(tokenCount.get());
@@ -3302,7 +3608,7 @@ public class LLMBridge {
                             log.error("External SSE connection failed for {}", conversationId, error);
                         }
 
-                        messageBuffer.failStreaming(conversationId, userMessage);
+                        if (!isPrivateStream(assistantMessageId)) messageBuffer.failStreaming(conversationId, userMessage);
                         publishTyping(typingChannel, conversationId, displayName, false);
 
                         JsonObject errorChunk = new JsonObject()
@@ -3373,7 +3679,7 @@ public class LLMBridge {
                     if (buf != null) buf.cancel();
                     eventSource.cancel();
                     String timeoutMsg = "External API response timed out";
-                    messageBuffer.failStreaming(conversationId, timeoutMsg);
+                    if (!isPrivateStream(assistantMessageId)) messageBuffer.failStreaming(conversationId, timeoutMsg);
                     publishTyping(typingChannel, conversationId, displayName, false);
                     JsonObject timeoutChunk = new JsonObject()
                             .put("messageId", assistantMessageId)
@@ -3460,7 +3766,7 @@ public class LLMBridge {
 
                 fullResponse.append(emitContent);
                 long currentTokens = tokenCount.incrementAndGet();
-                messageBuffer.appendContent(conversationId, emitContent, (int) currentTokens);
+                if (!isPrivateStream(assistantMessageId)) messageBuffer.appendContent(conversationId, emitContent, (int) currentTokens);
 
                 long now = System.currentTimeMillis();
                 boolean shouldPublish = now - lastPublishTime[0] >= publishIntervalMs;
@@ -3555,10 +3861,11 @@ public class LLMBridge {
                 .put("generationStats", generationStats);
         if (charId != null) completeChunk.put("characterId", charId);
 
-        vertx.eventBus().publish(streamChannel, completeChunk);
+        // A private reply completes once it is saved; see publishPrivateReplySaved.
+        if (!isPrivateStream(assistantMessageId)) vertx.eventBus().publish(streamChannel, completeChunk);
 
         totalTokensGenerated.addAndGet(tokenCount.get());
-        messageBuffer.completeStreaming(conversationId, displayContent, (int) tokenCount.get());
+        if (!isPrivateStream(assistantMessageId)) messageBuffer.completeStreaming(conversationId, displayContent, (int) tokenCount.get());
 
         if (completed.compareAndSet(false, true)) {
             emitter.complete(new JsonObject()
@@ -3611,7 +3918,21 @@ public class LLMBridge {
                 .put("tokensPerSecond", Math.round(tps * 100.0) / 100.0);
     }
 
+    /** The character's inventory as prompt lines: "- Name x2 [equipped]". */
+    static String inventorySummary(List<com.eonmux.chatllm.models.CharacterInventory> inventory) {
+        StringBuilder summary = new StringBuilder();
+        if (inventory == null) return "";
+        for (var item : inventory) {
+            summary.append("- ").append(item.getItemName());
+            if (item.getQuantity() != null && item.getQuantity() > 1) summary.append(" x").append(item.getQuantity());
+            if (Boolean.TRUE.equals(item.getIsEquipped())) summary.append(" [equipped]");
+            summary.append('\n');
+        }
+        return summary.toString();
+    }
+
     private void publishTyping(String channel, String conversationId, String username, boolean isTyping) {
+        if (channel == null) return;
         vertx.eventBus().publish(channel, new JsonObject()
                 .put("userId", "ai-assistant")
                 .put("username", username)
@@ -3726,14 +4047,31 @@ public class LLMBridge {
                         .put("newcomers", new JsonArray()));
     }
 
+    /** The shared group timeline: what narration, turn taking and plain chats read. */
     private Uni<JsonArray> getConversationHistory(String conversationId) {
+        return readHistory(MessageVisibility.shared(""), Tuple.of(conversationId,
+                config.getLlmConversationHistoryLimit()));
+    }
+
+    /**
+     * What one character knows: the shared lines it was present for, its own
+     * lines, and its private conversations, in order. Private lines carry
+     * {@code private: true}.
+     */
+    private Uni<JsonArray> getCharacterHistory(String conversationId, String characterId) {
+        return readHistory(MessageVisibility.knownByCharacter(""), Tuple.of(conversationId,
+                characterId, characterId, characterId, config.getLlmConversationHistoryLimit()));
+    }
+
+    /** Reads the newest messages matching {@code filter}; binds the conversation id, the filter, then the limit. */
+    private Uni<JsonArray> readHistory(String filter, Tuple params) {
         return mysqlPool.preparedQuery(
-                "SELECT content, role, displayName, characterId, isBase64Encoded FROM ("
-                        + "  SELECT content, role, displayName, characterId, isBase64Encoded, seq "
-                        + "  FROM message WHERE conversationId = ? AND isDeleted = FALSE "
+                "SELECT content, role, displayName, characterId, isBase64Encoded, privateCharacterId, privateUserId FROM ("
+                        + "  SELECT content, role, displayName, characterId, isBase64Encoded, privateCharacterId, privateUserId, seq "
+                        + "  FROM message WHERE conversationId = ? AND isDeleted = FALSE AND " + filter
                         + "  ORDER BY seq DESC LIMIT ?"
                         + ") sub ORDER BY seq ASC")
-                .execute(Tuple.of(conversationId, config.getLlmConversationHistoryLimit()))
+                .execute(params)
                 .map(rows -> {
                     JsonArray result = new JsonArray();
                     for (Row row : rows) {
@@ -3745,11 +4083,15 @@ public class LLMBridge {
                                 continue;
                             }
                         }
-                        result.add(new JsonObject()
+                        JsonObject line = new JsonObject()
                                 .put("content", stripReasoning(content))
                                 .put("role", row.getString("role"))
                                 .put("displayName", row.getString("displayName"))
-                                .put("characterId", row.getString("characterId")));
+                                .put("characterId", row.getString("characterId"));
+                        if (row.getString("privateCharacterId") != null) {
+                            line.put("private", true).put("privateUserId", row.getString("privateUserId"));
+                        }
+                        result.add(line);
                     }
                     return result;
                 });
@@ -3962,7 +4304,65 @@ public class LLMBridge {
     // Character parsing
     // =======================================================================
 
-    private String buildCharacterGenerationPrompt(String userPrompt) {
+    /**
+     * The names in the owner's library, so generation can avoid reusing them.
+     * Empty when the owner is unknown or lookup fails.
+     */
+    java.util.List<String> existingCharacterNames(String userId) {
+        if (userId == null || userId.isEmpty()) return java.util.List.of();
+        try {
+            return mysqlPool.preparedQuery(
+                    "SELECT name FROM `character` WHERE ownerId = ? AND isDeleted = FALSE ORDER BY createdAt")
+                    .execute(io.vertx.mutiny.sqlclient.Tuple.of(userId))
+                    .onItem().transform(rows -> {
+                        java.util.List<String> names = new java.util.ArrayList<>();
+                        for (var row : rows) {
+                            String name = row.getString("name");
+                            if (name != null && !name.isBlank()) names.add(name.strip());
+                        }
+                        return names;
+                    })
+                    .await().atMost(java.time.Duration.ofSeconds(5));
+        } catch (RuntimeException lookupFailed) {
+            log.warn("Could not load existing character names for {}: {}", userId, lookupFailed.getMessage());
+            return java.util.List.of();
+        }
+    }
+
+    /**
+     * The model was told the taken names but can still repeat one; a generated
+     * character never overwrites a library name. Renames with a numbered
+     * suffix like the roster path, keeping the collision visible instead of
+     * failing the generation after the tokens were spent.
+     */
+    private void ensureFreshName(JsonObject character, java.util.List<String> takenNames) {
+        if (takenNames.isEmpty() || character == null) return;
+        String name = character.getString("name");
+        if (name == null || name.isBlank()) return;
+        java.util.Set<String> taken = new java.util.HashSet<>();
+        for (String takenName : takenNames) {
+            taken.add(takenName.toLowerCase(java.util.Locale.ROOT));
+            taken.add(com.eonmux.chatllm.utils.CharacterRosterGenerator.stripTitle(takenName)
+                    .toLowerCase(java.util.Locale.ROOT));
+        }
+        String candidate = name.strip();
+        if (!taken.contains(candidate.toLowerCase(java.util.Locale.ROOT))) return;
+        int suffix = 2;
+        while (taken.contains((candidate + " " + suffix).toLowerCase(java.util.Locale.ROOT))) suffix++;
+        String renamed = candidate + " " + suffix;
+        log.warn("Generated character repeats the library name '{}'; renamed to '{}'", name, renamed);
+        character.put("name", renamed);
+    }
+
+    private String buildCharacterGenerationPrompt(String userPrompt, java.util.List<String> takenNames) {
+        String avoid = takenNames.isEmpty() ? ""
+                : """
+
+                Names already used by characters in this library — do NOT reuse any of them, and do not
+                reuse their first or last names in combination; a title before a used name ("Professor X"
+                after "X") still counts as a reuse:
+                %s
+                """.formatted(String.join(", ", takenNames));
         return """
                 You are a character designer for a roleplay chat system. Create a detailed fictional character based on: %s
 
@@ -4006,7 +4406,8 @@ public class LLMBridge {
                 - All text should be accurate to the character if the character is already known, otherwise be imaginative
                 - greeting should be a natural in-character opening line
                 - Return ONLY the JSON object, nothing else
-                """.formatted(userPrompt);
+                %s
+                """.formatted(userPrompt, avoid);
     }
 
     private JsonObject parseGeneratedCharacter(String content) {
@@ -4506,9 +4907,9 @@ public class LLMBridge {
                                 INSERT INTO message (messageUUID, conversationId, content, role, displayName,
                                                    promptTokens, completionTokens, promptEvalMs, generationMs,
                                                    totalTimeMs, tokensPerSecond,
-                                                   createdAt, updatedAt)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                                """;
+                                                   createdAt, updatedAt, audience)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, """
+                                + MessageVisibility.AUDIENCE_SNAPSHOT + ")";
 
                         return client.preparedQuery(insertQuery)
                                 .execute(Tuple.tuple()
@@ -4517,7 +4918,7 @@ public class LLMBridge {
                                         .addValue(promptTokens).addValue(completionTokens)
                                         .addValue(promptEvalMs).addValue(generationMs)
                                         .addValue(totalTimeMs).addValue(tps)
-                                        .addValue(now).addValue(now))
+                                        .addValue(now).addValue(now).addValue(conversationId))
                                 .chain(v -> {
                                     String updateQuery = """
                                             UPDATE conversation SET lastModified = ?, updatedAt = ?,

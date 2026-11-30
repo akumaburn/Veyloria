@@ -157,12 +157,26 @@ public class ImageGenerationService {
             });
     }
 
+    static final String PORTRAIT_TRIGGER = "character_portrait";
+    /**
+     * Every character portrait renders at this size, whichever surface asks
+     * for it (first portrait, character page, story card, image gallery), so
+     * the framing never depends on the entry point. 1024x1024 is a native
+     * SDXL resolution and matches the square and round avatar crops; for the
+     * reference-conditioned H3 graph it selects the sheet mode.
+     */
+    static final int PORTRAIT_SIZE = 1024;
+
     /**
      * Resolve everything a generation needs before touching ComfyUI: the
      * workflow template (explicit id wins, then built-in by trigger type),
      * the prompts (enhanced from narrative + world state when the caller
      * supplied no prompt), and the effective dimensions (caller wins, then
-     * template defaults, then 512).
+     * the fixed portrait size for portraits, then template defaults, then 512).
+     *
+     * <p>A portrait is the character's identity image, so it never reads the
+     * conversation's world state: regenerating it from inside a story yields
+     * the same prompt and framing as the first portrait.
      */
     public Uni<ImageJob> prepareGeneration(String conversationId, String characterId,
                                            String prompt, String negativePrompt,
@@ -183,7 +197,8 @@ public class ImageGenerationService {
                             : Uni.createFrom().item(template))
                       : Uni.createFrom().item((WorkflowTemplate) null);
 
-            Uni<JsonObject> worldUni = (conversationId != null && !conversationId.isEmpty())
+            boolean portrait = PORTRAIT_TRIGGER.equals(triggerType);
+            Uni<JsonObject> worldUni = !portrait && conversationId != null && !conversationId.isEmpty()
                 ? getWorldState(conversationId)
                 : Uni.createFrom().item((JsonObject) null);
 
@@ -191,9 +206,9 @@ public class ImageGenerationService {
                 JsonObject params = template != null && template.defaultParams != null
                     ? template.defaultParams : new JsonObject();
                 int resolvedWidth = width != null ? width
-                    : params.getInteger("width", 512);
+                    : portrait ? PORTRAIT_SIZE : params.getInteger("width", 512);
                 int resolvedHeight = height != null ? height
-                    : params.getInteger("height", 512);
+                    : portrait ? PORTRAIT_SIZE : params.getInteger("height", 512);
                 String resolvedWorkflowId = template != null ? template.workflowId : workflowId;
                 JsonObject graph = template != null ? template.graph : null;
 
@@ -202,7 +217,7 @@ public class ImageGenerationService {
                     String narrative = composeNarrative(worldState);
                     jobUni = promptEnhancer.enhance(narrative, characterId,
                             triggerType != null ? triggerType : "scene_change", worldState)
-                        .map(imagePrompt -> finishJob(imagePrompt.positive,
+                        .map(imagePrompt -> finishJob(promptFor(imagePrompt, graph),
                             joinNegative(negativePrompt, imagePrompt.negative),
                             resolvedWorkflowId, graph, params,
                             resolvedWidth, resolvedHeight, referenceImages, worldState));
@@ -215,6 +230,16 @@ public class ImageGenerationService {
                 return jobUni;
             }));
         });
+    }
+
+    /**
+     * The text a generated prompt contributes to the graph. A
+     * reference-conditioned graph brings its own framing text, so it takes
+     * only who is pictured; a standard SDXL graph takes the full prompt.
+     */
+    private static String promptFor(PromptEnhancer.ImagePrompt imagePrompt, JsonObject graph) {
+        boolean ref2VA = containsNodeClass(graph, "MiniMaxH3ReferenceToVideo");
+        return ref2VA && !imagePrompt.subject.isEmpty() ? imagePrompt.subject : imagePrompt.positive;
     }
 
     /** True when a template is a reference-conditioned H3 graph with LoadImage slots. */
@@ -348,7 +373,7 @@ public class ImageGenerationService {
      * conversation (null for character-level portraits), the character the
      * image depicts, optional sampler overrides, and the completion intent.
      * {@code setAvatar} makes the finished image the character's avatar
-     * (and, for a 1024x1024 sheet, the source of its reference crops);
+     * (and, for an H3 reference sheet, the source of its reference crops);
      * {@code autoPortrait} marks a service-queued portrait whose status the
      * character list reports.
      */
@@ -425,13 +450,14 @@ public class ImageGenerationService {
     }
 
     /**
-     * Prepare and queue a 1024x1024 portrait sheet for the character. The
-     * row is conversation-less and records the avatar intent, so completion
-     * sets the avatar and derives the eight reference crops from the sheet.
+     * Prepare and queue the character's portrait. The row is
+     * conversation-less and records the avatar intent, so completion sets
+     * the avatar (and, for an H3 reference sheet, derives the eight
+     * reference crops).
      */
     private Uni<GeneratedImage> queuePortrait(String characterId) {
         return prepareGeneration(null, characterId, null, null,
-                1024, 1024, "character_portrait", null)
+                null, null, PORTRAIT_TRIGGER, null)
             .chain(job -> submitGeneration(job,
                 new GenerationOptions(null, characterId, null, null, true, true)));
     }
@@ -492,7 +518,8 @@ public class ImageGenerationService {
                         + "before generating."));
             }
             JsonObject workflow = buildWorkflow(job, names, ref2VA, seed, steps, cfg);
-            return insertPendingRow(imageId, job, options, seed, steps, cfg)
+            boolean referenceSheet = ref2VA && "sheet".equals(modeNameFor(job.width, job.height));
+            return insertPendingRow(imageId, job, options, seed, steps, cfg, referenceSheet)
                 .chain(image -> queueManager.submitWithId(imageId, options.conversationId(),
                         options.characterId(), workflow, promptId -> persistPromptId(imageId, promptId))
                     .invoke(jobId -> log.info("Submitted ComfyUI job {} (setAvatar={})", jobId, options.setAvatar()))
@@ -530,13 +557,16 @@ public class ImageGenerationService {
     }
 
     private Uni<GeneratedImage> insertPendingRow(String imageId, ImageJob job, GenerationOptions options,
-                                                 long seed, int steps, double cfg) {
+                                                 long seed, int steps, double cfg, boolean referenceSheet) {
         JsonObject metadata = new JsonObject()
             .put("steps", steps)
             .put("cfg", cfg)
             .put("status", "pending");
         if (options.setAvatar()) metadata.put("setAvatar", true);
         if (options.autoPortrait()) metadata.put("autoPortrait", true);
+        // Only an H3 eight-panel sheet may be cut into reference crops; a
+        // single SDXL portrait of the same size must not be.
+        if (referenceSheet) metadata.put("referenceSheet", true);
         String pendingFilePath = "pending/" + imageId;
         String insertQuery = """
             INSERT INTO generated_image (imageId, conversationId, characterId, prompt, negativePrompt, workflowId, width, height, seed, metadata, filePath)
@@ -687,7 +717,9 @@ public class ImageGenerationService {
         String base = null;
         JsonObject modes = job.defaultParams.getJsonObject("modes", new JsonObject());
         String mode = modeNameFor(job.width, job.height);
-        if (mode != null) base = modes.getString(mode + "Prompt");
+        if (mode != null && modes.getValue(mode) instanceof JsonObject modeParams) {
+            base = modeParams.getString("prompt");
+        }
         if (base == null) base = templatePromptText(job.template);
         String text = ComfyUIWorkflowBuilder.fillPromptSlots(base, job.worldState);
         if (job.prompt != null && !job.prompt.isBlank() && !text.contains(job.prompt.trim())) {
@@ -696,7 +728,7 @@ public class ImageGenerationService {
         return text;
     }
 
-    private static String modeNameFor(int width, int height) {
+    static String modeNameFor(int width, int height) {
         if (width == 1024 && height == 1024) return "sheet";
         if (width == 768 && height == 768) return "avatar";
         if (width == 832 && height == 1216) return "portrait";

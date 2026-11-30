@@ -890,7 +890,7 @@ public class MessageService {
                 });
     }
     
-    private Message mapRowToMessage(Row row) {
+    public Message mapRowToMessage(Row row) {
         Message message = new Message();
         message.setId(UUID.fromString(row.getString("messageUUID")));
         message.setSeq(row.getLong("seq"));
@@ -944,6 +944,7 @@ public class MessageService {
         }
         message.setMessageType(MessageType.fromString(row.getString("messageType")));
         message.setVisibilityOverride(ServiceHelper.safeGetJsonObject(row, "visibilityOverride"));
+        com.eonmux.chatllm.services.MessageVisibility.applyPrivateFields(row, message);
         message.setAgentMetadata(ServiceHelper.safeGetJsonObject(row, "agentMetadata"));
 
         return message;

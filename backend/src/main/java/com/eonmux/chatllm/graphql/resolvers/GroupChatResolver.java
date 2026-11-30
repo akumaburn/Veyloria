@@ -9,6 +9,7 @@ import com.eonmux.chatllm.models.Message;
 import com.eonmux.chatllm.models.MessageRole;
 import com.eonmux.chatllm.models.inputs.*;
 import com.eonmux.chatllm.services.GroupChatService;
+import com.eonmux.chatllm.services.MessageVisibility;
 import com.eonmux.chatllm.services.auth.AuthContext;
 import io.vertx.mutiny.core.Vertx;
 import io.vertx.mutiny.sqlclient.Pool;
@@ -209,20 +210,20 @@ public class GroupChatResolver {
                 }
 
                 // Insert user message with displayName for group chat attribution
+                // The audience records who was present to hear it.
                 String insertQuery = """
-                    INSERT INTO message (messageUUID, conversationId, ownerId, content, role, displayName, createdAt)
-                    VALUES (?, ?, ?, ?, 'user', ?, ?)
-                    """;
+                    INSERT INTO message (messageUUID, conversationId, ownerId, content, role, displayName, createdAt, audience)
+                    VALUES (?, ?, ?, ?, 'user', ?, ?, """ + MessageVisibility.AUDIENCE_SNAPSHOT + ")";
 
                 return client.preparedQuery(insertQuery)
-                    .execute(Tuple.of(
-                        messageId,
-                        conversationId,
-                        userId,
-                        trimmedContent,
-                        displayName,
-                        now
-                    ));
+                    .execute(Tuple.tuple()
+                        .addValue(messageId)
+                        .addValue(conversationId)
+                        .addValue(userId)
+                        .addValue(trimmedContent)
+                        .addValue(displayName)
+                        .addValue(now)
+                        .addValue(conversationId));
             })
             .chain(result -> {
                 // Update the timestamp and message count. The response budget

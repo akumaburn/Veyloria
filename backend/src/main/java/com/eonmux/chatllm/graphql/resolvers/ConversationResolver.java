@@ -69,7 +69,8 @@ public class ConversationResolver {
         List<Object> params = new ArrayList<>();
         params.add(conversation.getId().toString());
 
-        String query = "SELECT * FROM message WHERE conversationId = ? ORDER BY seq ASC";
+        // Group timeline only: private threads are per player and load through privateMessages.
+        String query = "SELECT * FROM message WHERE conversationId = ? AND privateCharacterId IS NULL ORDER BY seq ASC";
         if (limit != null) {
             query += " LIMIT ?";
             params.add(limit);
@@ -141,7 +142,7 @@ public class ConversationResolver {
             return Uni.createFrom().item(conversation.getLastMessage());
         }
 
-        String query = "SELECT * FROM message WHERE conversationId = ? ORDER BY seq DESC LIMIT 1";
+        String query = "SELECT * FROM message WHERE conversationId = ? AND privateCharacterId IS NULL ORDER BY seq DESC LIMIT 1";
 
         return mysqlPool.preparedQuery(query)
             .execute(Tuple.of(conversation.getId().toString()))

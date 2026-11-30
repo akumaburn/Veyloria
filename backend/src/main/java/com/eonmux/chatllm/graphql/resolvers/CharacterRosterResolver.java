@@ -1,5 +1,6 @@
 package com.eonmux.chatllm.graphql.resolvers;
 
+import com.eonmux.chatllm.llm.LLMParameterBuilder;
 import com.eonmux.chatllm.graphql.auth.GraphQLAuthContext;
 import com.eonmux.chatllm.models.Character;
 import com.eonmux.chatllm.models.CharacterDraft;
@@ -112,7 +113,7 @@ public class CharacterRosterResolver {
 
     private CompletableFuture<List<@NonNull CharacterDraft>> sendRosterRequest(String context, int count, UUID owner) {
         JsonObject request = new JsonObject().put("prompt", context).put("rosterCount", count)
-                .put("userId", owner.toString()).put("temperature", 0.8f);
+                .put("userId", owner.toString());
         return vertx.eventBus().<JsonObject>request("llm.generate.character", request,
                         new DeliveryOptions().setSendTimeout(600_000))
                 .map(reply -> {
@@ -395,7 +396,8 @@ public class CharacterRosterResolver {
                 .backstory(text(data, "backstory")).goals(text(data, "goals"))
                 .likes(text(data, "likes")).dislikes(text(data, "dislikes")).greeting(text(data, "greeting"))
                 .examples(text(data, "examples")).avatar(text(data, "avatar"))
-                .temperature(0.7).topP(0.9).topK(40).maxTokens(-1).repeatPenalty(1.0)
+                .temperature(LLMParameterBuilder.DEFAULT_TEMPERATURE).topP(LLMParameterBuilder.DEFAULT_TOP_P)
+                .topK(LLMParameterBuilder.DEFAULT_TOP_K).maxTokens(-1).repeatPenalty(1.0)
                 .category("roleplay").tags(List.of("roster")).isDefault(false).isPublic(false).isFavorite(false)
                 .createdAt(now).updatedAt(now).build();
     }

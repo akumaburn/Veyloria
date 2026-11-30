@@ -15,6 +15,7 @@ import io.vertx.core.eventbus.DeliveryOptions;
 import io.vertx.core.eventbus.EventBus;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
+import com.eonmux.chatllm.llm.LLMParameterBuilder;
 import io.vertx.redis.client.Command;
 import io.vertx.redis.client.Redis;
 import io.vertx.redis.client.Request;
@@ -51,12 +52,17 @@ import java.util.concurrent.TimeUnit;
 @ApplicationScoped
 public class MutationResolver {
 
+    static final String PRIVATE_MESSAGE_LOCKED = "Private messages can't be edited or regenerated.";
+
+
     @Inject
     Vertx vertx;
     @Inject
     Pool mysqlPool;
     @Inject
     Redis redisClient;
+    @Inject
+    com.eonmux.chatllm.services.MessageRateLimiter messageRateLimiter;
     @Inject
     JWTAuthProvider jwtAuthProvider;
     @Inject
@@ -104,104 +110,23 @@ public class MutationResolver {
             .onFailure(error -> log.warn("Failed to record login attempt in rate limiter", error));
     }
 
-    /**
-     * Check message rate limit for a user using Redis sliding window algorithm.
-     * Returns a Future with the remaining request count, or fails if rate limit exceeded.
-     *
-     * Transaction order:
-     * 0. ZREMRANGEBYSCORE - Remove old entries outside the 1-minute window
-     * 1. ZADD - Add current request timestamp
-     * 2. ZCARD - Count total requests in window (including current)
-     * 3. EXPIRE - Set key expiration
-     */
+    private static void putIfPresent(JsonObject target, String key, Number value) {
+        // Float.toString keeps a stored 0.9 from widening to 0.8999999761581421.
+        if (value instanceof Float floatValue) target.put(key, Double.parseDouble(floatValue.toString()));
+        else if (value != null) target.put(key, value);
+    }
+
+    /** An exported message from a private conversation in a group scene. */
+    static boolean isPrivateExport(JsonObject message) {
+        Object thread = message.getValue("privateCharacterId");
+        return thread instanceof String id && !id.isBlank();
+    }
+
+    /** The shared per-user message rate limit. */
     private Future<Integer> checkMessageRateLimit(String userId) {
-        String key = "message_rate_limit:" + userId;
-        long currentTime = System.currentTimeMillis();
-        long windowStart = currentTime - TimeUnit.MINUTES.toMillis(1); // 1-minute window
-        int maxRequests = config.getMessageRateLimitMaxRequests() != null ? config.getMessageRateLimitMaxRequests() : 10;
-
-        // MULTI/EXEC must run on a single connection — pooled .send() calls can
-        // land on different connections, which causes queued commands to execute
-        // outside the transaction.
-        return redisClient.connect()
-            .compose(connection -> connection.send(Request.cmd(Command.MULTI))
-                .compose(v -> connection.send(Request.cmd(Command.ZREMRANGEBYSCORE)
-                    .arg(key)
-                    .arg("0")
-                    .arg(String.valueOf(windowStart))))
-                .compose(v -> connection.send(Request.cmd(Command.ZADD)
-                    .arg(key)
-                    .arg(String.valueOf(currentTime))
-                    .arg(String.valueOf(currentTime))))
-                .compose(v -> connection.send(Request.cmd(Command.ZCARD)
-                    .arg(key)))
-                .compose(v -> connection.send(Request.cmd(Command.EXPIRE)
-                    .arg(key)
-                    .arg("120")))
-                .compose(v -> connection.send(Request.cmd(Command.EXEC)))
-                .onComplete(ar -> connection.close()))
-            .compose(response -> {
-                try {
-                    // Check the count from ZCARD result (3rd command in transaction, index 2)
-                    if (response != null && response.size() > 2 && response.get(2) != null) {
-                        Long count = response.get(2).toLong();
-
-                        if (count != null && count > maxRequests) {
-                            // Rate limit exceeded - count > maxRequests because we already added the current request
-                            log.warn("Message rate limit exceeded for user: {}, count: {}, max: {}", userId, count, maxRequests);
-                            return Future.failedFuture(new RateLimitExceededException(
-                                "Message rate limit exceeded. Maximum " + maxRequests + " messages per minute allowed.",
-                                60, // Retry-After in seconds
-                                maxRequests,
-                                0 // No remaining
-                            ));
-                        }
-
-                        int remaining = Math.max(0, maxRequests - count.intValue());
-                        log.debug("Message rate limit check passed for user: {}, count: {}, remaining: {}", userId, count, remaining);
-                        return Future.succeededFuture(remaining);
-                    } else {
-                        // If Redis response is unexpected, allow request but log warning
-                        log.warn("Unexpected Redis response format for message rate limiting (size: {}), allowing request",
-                            response != null ? response.size() : "null");
-                        return Future.succeededFuture(maxRequests);
-                    }
-                } catch (Exception e) {
-                    log.error("Error processing message rate limit response: {}", e.getMessage());
-                    return Future.succeededFuture(maxRequests);
-                }
-            })
-            .recover(error -> {
-                // If it's our rate limit exception, propagate it (don't recover)
-                if (error instanceof RateLimitExceededException) {
-                    return Future.failedFuture(error);
-                }
-                // If Redis fails, allow request but log error (fail-open for availability)
-                log.error("Message rate limiting check failed, allowing request", error);
-                return Future.succeededFuture(maxRequests);
-            });
+        return messageRateLimiter.check(userId);
     }
 
-    /**
-     * Custom exception for rate limit exceeded.
-     */
-    @ErrorCode("RATE_LIMITED")
-    public static class RateLimitExceededException extends RuntimeException {
-        private final int retryAfterSeconds;
-        private final int limit;
-        private final int remaining;
-
-        public RateLimitExceededException(String message, int retryAfterSeconds, int limit, int remaining) {
-            super(message);
-            this.retryAfterSeconds = retryAfterSeconds;
-            this.limit = limit;
-            this.remaining = remaining;
-        }
-
-        public int getRetryAfterSeconds() { return retryAfterSeconds; }
-        public int getLimit() { return limit; }
-        public int getRemaining() { return remaining; }
-    }
 
     /**
      * Register a new user.
@@ -864,44 +789,23 @@ public class MutationResolver {
                         return mysqlPool.preparedQuery(settingsQuery)
                             .execute(Tuple.of(userId))
                             .map(rows -> {
-                                // Default LLM settings
-                                double temperature = 0.7;
-                                int maxTokens = -1;  // -1 means unlimited (LLMVerticle converts to 1024000)
-                                double topP = 0.95;
-                                int topK = 40;
-                                int contextSize = 8192;
-
-                                if (rows.size() > 0) {
-                                    var row = rows.iterator().next();
-                                    if (row.getFloat("llmTemperature") != null) {
-                                        temperature = row.getFloat("llmTemperature");
-                                    }
-                                    if (row.getInteger("llmMaxTokens") != null) {
-                                        maxTokens = row.getInteger("llmMaxTokens");
-                                    }
-                                    if (row.getFloat("llmTopP") != null) {
-                                        topP = row.getFloat("llmTopP");
-                                    }
-                                    if (row.getInteger("llmTopK") != null) {
-                                        topK = row.getInteger("llmTopK");
-                                    }
-                                    if (row.getInteger("llmContextSize") != null) {
-                                        contextSize = row.getInteger("llmContextSize");
-                                    }
-                                }
-
-                                // Issue #8 Fix: Use request() with error handling instead of fire-and-forget send()
                                 // Note: userName is resolved centrally by LLMVerticle using userId
                                 JsonObject request = new JsonObject()
                                     .put("conversationId", conversationId.toString())
                                     .put("messageId", message.getId().toString())
                                     .put("userId", userId)
-                                    .put("content", message.getDecodedContent())
-                                    .put("temperature", temperature)
-                                    .put("maxTokens", maxTokens)
-                                    .put("topP", topP)
-                                    .put("topK", topK)
-                                    .put("contextSize", contextSize);
+                                    .put("content", message.getDecodedContent());
+                                // Only values the user actually stored override the
+                                // generation; anything missing falls through to their
+                                // LLM settings and then the server defaults.
+                                if (rows.size() > 0) {
+                                    var row = rows.iterator().next();
+                                    putIfPresent(request, "temperature", row.getFloat("llmTemperature"));
+                                    putIfPresent(request, "maxTokens", row.getInteger("llmMaxTokens"));
+                                    putIfPresent(request, "topP", row.getFloat("llmTopP"));
+                                    putIfPresent(request, "topK", row.getInteger("llmTopK"));
+                                    putIfPresent(request, "contextSize", row.getInteger("llmContextSize"));
+                                }
 
                                 // Reply-await deadline must exceed the backend's absolute cap
                                 // (chatllm.llm.request-timeout) so the originator never gives
@@ -1020,6 +924,12 @@ public class MutationResolver {
                             Boolean isGroupChat = row.getBoolean("isGroupChat");
                             UUID conversationId = UUID.fromString(row.getString("conversationId"));
 
+                            // Editing rewinds the group timeline and replays it,
+                            // which a private exchange is not part of.
+                            if (row.getString("privateCharacterId") != null) {
+                                return Future.failedFuture(new RuntimeException(PRIVATE_MESSAGE_LOCKED));
+                            }
+
                             // Check edit constraints
                             if (editCount != null && editCount >= Message.MAX_EDIT_COUNT) {
                                 return Future.failedFuture(new RuntimeException("Maximum edit count reached"));
@@ -1048,6 +958,7 @@ public class MutationResolver {
                                       AND ownerId <> ?
                                       AND (createdAt > ? OR (createdAt = ? AND messageUUID <> ?))
                                       AND isDeleted = FALSE
+                                      AND privateCharacterId IS NULL
                                     """)
                                     .execute(Tuple.of(conversationId.toString(),
                                         auth.getUserId().toString(), created, created, messageId.toString()))
@@ -1103,6 +1014,7 @@ public class MutationResolver {
                                             WHERE conversationId = ?
                                             AND (createdAt > ? OR (createdAt = ? AND messageUUID != ?))
                                             AND isDeleted = FALSE
+                                            AND privateCharacterId IS NULL
                                             """;
 
                                         return client.preparedQuery(countQuery)
@@ -1124,6 +1036,7 @@ public class MutationResolver {
                                                     WHERE conversationId = ?
                                                     AND (createdAt > ? OR (createdAt = ? AND messageUUID != ?))
                                                     AND isDeleted = FALSE
+                                                    AND privateCharacterId IS NULL
                                                     """;
                                                 return client.preparedQuery(deleteQuery)
                                                     .execute(Tuple.of(conversationId.toString(), created, created, messageId.toString()))
@@ -1157,6 +1070,7 @@ public class MutationResolver {
                                             WHERE conversationId = ?
                                             AND (createdAt > ? OR (createdAt = ? AND messageUUID != ?))
                                             AND isDeleted = FALSE
+                                            AND privateCharacterId IS NULL
                                             """;
 
                                         return client.preparedQuery(countQuery)
@@ -1180,6 +1094,7 @@ public class MutationResolver {
                                                     WHERE conversationId = ?
                                                     AND (createdAt > ? OR (createdAt = ? AND messageUUID != ?))
                                                     AND isDeleted = FALSE
+                                                    AND privateCharacterId IS NULL
                                                     """;
                                                 return client.preparedQuery(deleteQuery)
                                                     .execute(Tuple.of(conversationId.toString(), created, created, messageId.toString()))
@@ -1340,7 +1255,7 @@ public class MutationResolver {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
 
         // Extract LLM parameters with defaults
-        Double temperature = input.get("temperature") != null ? ((Number) input.get("temperature")).doubleValue() : 0.7;
+        Double temperature = input.get("temperature") != null ? ((Number) input.get("temperature")).doubleValue() : LLMParameterBuilder.DEFAULT_TEMPERATURE;
         Integer maxTokens = input.get("maxTokens") != null ? ((Number) input.get("maxTokens")).intValue() : 2000;
         Double topP = input.get("topP") != null ? ((Number) input.get("topP")).doubleValue() : 0.9;
         Integer topK = input.get("topK") != null ? ((Number) input.get("topK")).intValue() : 40;
@@ -1550,15 +1465,12 @@ public class MutationResolver {
     public CompletableFuture<CharacterDraft> generateCharacter(@Name("prompt") String prompt) {
         AuthContext auth = graphQLAuthContext.requireAuth();
 
-        Float temperature = 0.7f;
-
         CompletableFuture<CharacterDraft> future = new CompletableFuture<>();
 
         // Send request to LLM service
         JsonObject request = new JsonObject()
             .put("userId", auth.getUserId().toString())
             .put("prompt", prompt)
-            .put("temperature", temperature != null ? temperature : 0.7f)
             .put("type", "character_generation");
 
         // Character generation can take longer than default 30s timeout, use 5 minutes
@@ -1606,7 +1518,7 @@ public class MutationResolver {
                     .dislikes(characterData.getString("dislikes", ""))
                     .greeting(greeting)
                     .category("generated")
-                    .temperature(0.7)
+                    .temperature(LLMParameterBuilder.DEFAULT_TEMPERATURE)
                     .maxTokens(-1)  // -1 means unlimited
                     .topP(0.9)
                     .topK(40)
@@ -1950,6 +1862,7 @@ public class MutationResolver {
             SELECT m.conversationId FROM message m
             JOIN conversation c ON m.conversationId = c.conversationGUID
             WHERE m.messageUUID = ? AND (c.ownerId = ? OR m.ownerId = ?)
+              AND m.privateCharacterId IS NULL
             """;
 
         String updateQuery = """
@@ -1958,6 +1871,7 @@ public class MutationResolver {
             SET m.content = '[Deleted]', m.isDeleted = true,
                 c.messageCount = GREATEST(COALESCE(c.messageCount, 1) - 1, 0)
             WHERE m.messageUUID = ? AND (c.ownerId = ? OR m.ownerId = ?)
+              AND m.privateCharacterId IS NULL
             """;
 
         mysqlPool.preparedQuery(lookupQuery)
@@ -2002,10 +1916,11 @@ public class MutationResolver {
             JOIN conversation c ON m.conversationId = c.conversationGUID
             LEFT JOIN conversation_participant cp ON c.conversationGUID = cp.conversation_id AND cp.is_active = true
             WHERE m.messageUUID = ? AND (c.ownerId = ? OR cp.user_id = ?)
+              AND (m.privateUserId IS NULL OR m.privateUserId = ?)
             """;
 
         mysqlPool.preparedQuery(verifyQuery)
-            .execute(Tuple.of(messageId, userId, userId))
+            .execute(Tuple.of(messageId, userId, userId, userId))
             .compose(rows -> {
                 if (rows.size() == 0) {
                     return Future.failedFuture(new RuntimeException("Message not found or access denied"));
@@ -2790,7 +2705,7 @@ public class MutationResolver {
 
         String sceneId = row.getString("sceneId");
 
-        return Message.builder()
+        Message message = Message.builder()
             .id(UUID.fromString(row.getString("messageUUID")))
             .seq(row.getLong("seq"))
             .conversationId(UUID.fromString(row.getString("conversationId")))
@@ -2812,6 +2727,8 @@ public class MutationResolver {
             .createdAt(Time4JHelper.localDateTimeToString(row.getLocalDateTime("createdAt")))
             .updatedAt(Time4JHelper.localDateTimeToString(row.getLocalDateTime("updatedAt")))
             .build();
+        com.eonmux.chatllm.services.MessageVisibility.applyPrivateFields(row, message);
+        return message;
     }
 
     private Conversation mapRowToConversation(Row row) {
@@ -3038,6 +2955,10 @@ public class MutationResolver {
                 if (!"assistant".equalsIgnoreCase(role)) {
                     return Future.failedFuture(new RuntimeException("Can only regenerate assistant messages"));
                 }
+                // Regeneration rewinds the group timeline; a private reply is not part of it.
+                if (row.getString("privateCharacterId") != null) {
+                    return Future.failedFuture(new RuntimeException(PRIVATE_MESSAGE_LOCKED));
+                }
 
                 UUID conversationId = UUID.fromString(row.getString("conversationId"));
                 Boolean isGroupChat = row.getBoolean("isGroupChat");
@@ -3081,7 +3002,7 @@ public class MutationResolver {
                             String countQuery = """
                                 SELECT COUNT(*) as cnt FROM message
                                 WHERE conversationId = ? AND createdAt >= ?
-                                AND isDeleted = FALSE
+                                AND isDeleted = FALSE AND privateCharacterId IS NULL
                                 """;
 
                             return mysqlPool.preparedQuery(countQuery)
@@ -3092,6 +3013,7 @@ public class MutationResolver {
                                     // Delete all messages from this point forward
                                     String deleteQuery = """
                                         DELETE FROM message WHERE conversationId = ? AND createdAt >= ? AND isDeleted = FALSE
+                                          AND privateCharacterId IS NULL
                                         """;
                                     return mysqlPool.preparedQuery(deleteQuery)
                                         .execute(Tuple.of(conversationId.toString(), messageCreatedAt))
@@ -3815,6 +3737,7 @@ public class MutationResolver {
 
             // Track import counts
             int[] counts = {0, 0, 0, 0}; // conversations, messages, characters, settings
+            int[] skippedPrivate = {0};
             List<String> errors = new ArrayList<>();
 
             // Get arrays from import data
@@ -3860,7 +3783,7 @@ public class MutationResolver {
                             .addValue(character.getString("personality"))
                             .addValue(character.getString("greeting"))
                             .addValue(character.getString("avatar"))
-                            .addValue(character.getDouble("temperature", 0.7))
+                            .addValue(character.getDouble("temperature", LLMParameterBuilder.DEFAULT_TEMPERATURE))
                             .addValue(character.getInteger("maxTokens", 2000))
                             .addValue(character.getDouble("topP", 0.9))
                             .addValue(character.getInteger("topK", 40))
@@ -3912,6 +3835,10 @@ public class MutationResolver {
                     JsonArray nestedMessages = conv.getJsonArray("messages", new JsonArray());
                     for (int j = 0; j < nestedMessages.size(); j++) {
                         JsonObject msg = nestedMessages.getJsonObject(j);
+                        if (isPrivateExport(msg)) {
+                            skippedPrivate[0]++;
+                            continue;
+                        }
                         UUID msgId = UUID.randomUUID();
 
                         // Normalize role to lowercase (export uses uppercase)
@@ -3958,6 +3885,10 @@ public class MutationResolver {
                         continue;
                     }
 
+                    if (isPrivateExport(msg)) {
+                        skippedPrivate[0]++;
+                        continue;
+                    }
                     String newConvId = conversationIdMap.get(oldConvId);
                     UUID msgId = UUID.randomUUID();
 
@@ -3986,6 +3917,11 @@ public class MutationResolver {
                             .addValue(now)
                             .addValue(now)));
                     counts[1]++;
+                }
+
+                if (skippedPrivate[0] > 0) {
+                    errors.add("Skipped " + skippedPrivate[0] + " private message(s): private conversations "
+                        + "are not restored by import, so they cannot become part of a group timeline.");
                 }
 
                 // 4. Import settings if provided
@@ -4171,10 +4107,10 @@ public class MutationResolver {
 
         Map<String, Object> llm = new HashMap<>();
         llm.put("model", "default");
-        llm.put("temperature", 0.7);
+        llm.put("temperature", LLMParameterBuilder.DEFAULT_TEMPERATURE);
         llm.put("maxTokens", -1);  // -1 means unlimited
-        llm.put("topP", 0.95);
-        llm.put("topK", 40);
+        llm.put("topP", LLMParameterBuilder.DEFAULT_TOP_P);
+        llm.put("topK", LLMParameterBuilder.DEFAULT_TOP_K);
         llm.put("streamingEnabled", true);
         llm.put("contextSize", 8192);
         llm.put("templates", List.of("CHATML", "LLAMA3", "MISTRAL"));

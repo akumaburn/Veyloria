@@ -260,7 +260,7 @@ public class SkepticAgent extends BaseAgent {
 
         if (context.getCharacterSheet() != null) {
             sb.append("=== CHARACTER SHEET ===\n");
-            sb.append(context.getCharacterSheet().encodePrettily()).append("\n\n");
+            sb.append(PromptNames.readableSheets(context, context.getCharacterSheet()).encodePrettily()).append("\n\n");
         }
 
         sb.append("Evaluate the character response above. Does it stay in character and only use knowledge the character actually has?");

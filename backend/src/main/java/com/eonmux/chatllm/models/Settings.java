@@ -51,7 +51,7 @@ public class Settings {
         private String model;
 
         @Builder.Default
-        private Double temperature = 0.7;
+        private Double temperature = 1.0;
 
         @Builder.Default
         private Integer maxTokens = -1;

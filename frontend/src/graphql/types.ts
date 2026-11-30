@@ -99,6 +99,8 @@ export interface ConversationCharacter {
   character: Pick<Character, 'id' | 'name' | 'description' | 'avatar' | 'systemPrompt' | 'personality' | 'gender' | 'pronouns' | 'ageYears'>;
   joinedAt: string;
   isActive: boolean;
+  /** False while the character is offstage; absent on older payloads, which count as present. */
+  isIntroduced?: boolean | null;
   turnOrder: number;
   responseCount: number;
   lastResponseAt?: string;
@@ -206,6 +208,8 @@ export interface Message {
   // Group chat fields
   character?: Pick<Character, 'id' | 'name' | 'avatar' | 'personality' | 'gender' | 'pronouns' | 'ageYears'>;
   characterId?: string;
+  /** Set on a private message: the character of the private thread it belongs to. */
+  privateCharacterId?: string | null;
   displayName?: string;
   isInterjection?: boolean;
   battleId?: string;
@@ -296,6 +300,27 @@ export interface GenerationStats {
   generationMs: number;
   totalTimeMs: number;
   tokensPerSecond: number;
+}
+
+/** One message of a private thread between the viewer and one character. */
+export interface PrivateMessage {
+  id: string;
+  seq?: number | string | null;
+  content: string;
+  /** MessageRole as the server sends it (upper case). */
+  role: string;
+  displayName?: string | null;
+  createdAt: string;
+  characterId?: string | null;
+  privateCharacterId?: string | null;
+}
+
+/** The viewer's private conversation with one character, summarised by its latest message. */
+export interface PrivateThread {
+  characterId: string;
+  messageCount: number;
+  lastSeq?: number | string | null;
+  lastMessage?: PrivateMessage | null;
 }
 
 export interface StreamingMessage extends Message {

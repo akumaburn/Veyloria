@@ -19,7 +19,12 @@ import { CharacterSelector, type SelectedCharacter } from './CharacterSelector';
 import { ConversationSettings } from './ConversationSettings';
 import { TypingIndicator } from './TypingIndicator';
 import { GroupConversationCreator } from './GroupConversationCreator';
-import { GroupChatHeader, type RoleplayHeaderControls } from './GroupChatHeader';
+import { GroupChatHeader, type PrivateMessagesHeaderControls, type RoleplayHeaderControls } from './GroupChatHeader';
+import { PrivateMessagesPanel } from './private/PrivateMessagesPanel';
+import { usePrivateMessaging } from '@/hooks/usePrivateMessages';
+import { isPresent } from '@/lib/privateMessages';
+import { usePrivateMessageStore } from '@/stores/privateMessageStore';
+import type { ConversationCharacter } from '@/graphql/types';
 import { InterjectionModal } from './InterjectionModal';
 import { ParticipantList } from './ParticipantList';
 import { InviteNotificationBadge } from './InviteNotifications';
@@ -205,7 +210,7 @@ export const ChatInterface = ({ className }: ChatInterfaceProps) => {
   const currentSpeaker = processingLabel ? null : conversation?.currentSpeaker;
   const groupBusy = useGroupPath && ['CHARACTER_RESPONDING','INITIALIZING'].includes(groupState);
   const isGenerating = locallyGenerating || groupBusy || !!processingLabel;
-  const participants = conversation?.characters || [];
+  const participants = useMemo(() => conversation?.characters || [], [conversation?.characters]);
 
   // Achievement popup for roleplay
   const { achievement: achievementEvent } = useAchievementUnlocked(currentUser?.id || '');
@@ -273,6 +278,58 @@ export const ChatInterface = ({ className }: ChatInterfaceProps) => {
 
   // Sync isGenerating with groupState when conversation loads or changes
   const isInitializing = useGroupPath && groupState === 'INITIALIZING';
+
+  // Private conversations with single characters of a group scene.
+  const privateEnabled = useGroupPath && !!conversationId && !isInitializing;
+  const privateOpen = usePrivateMessageStore(
+    (state) => privateEnabled && state.openConversationId === conversationId,
+  );
+  const openPrivate = usePrivateMessageStore((state) => state.open);
+  const closePrivate = usePrivateMessageStore((state) => state.close);
+  const setReachable = usePrivateMessageStore((state) => state.setReachable);
+  const onPrivateReplySaved = useCallback(
+    ({ characterId, displayName }: { characterId: string; displayName?: string | null }) => {
+      const { openConversationId, openCharacterId } = usePrivateMessageStore.getState();
+      if (openConversationId === conversationId && openCharacterId === characterId) return;
+      const name = displayName || participants.find((p: ConversationCharacter) => p.character.id === characterId)?.character.name || 'A character';
+      toast((t) => (
+        <span className="flex items-center gap-3 text-sm">
+          <span>{name} sent you a private message.</span>
+          <button
+            type="button"
+            className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-primary hover:bg-primary/10"
+            onClick={() => {
+              toast.dismiss(t.id);
+              if (conversationId) usePrivateMessageStore.getState().open(conversationId, characterId);
+            }}
+          >
+            Open
+          </button>
+        </span>
+      ), { id: `private-${conversationId}-${characterId}`, duration: 6000 });
+    },
+    [conversationId, participants],
+  );
+  const privateMessaging = usePrivateMessaging(conversationId, privateEnabled, onPrivateReplySaved);
+  const presentCastKey = participants.filter(isPresent).map((p: ConversationCharacter) => p.character.id).join(',');
+
+  useEffect(() => {
+    if (!conversationId || !privateEnabled) return undefined;
+    setReachable(conversationId, presentCastKey ? presentCastKey.split(',') : []);
+    return () => setReachable(conversationId, []);
+  }, [conversationId, presentCastKey, privateEnabled, setReachable]);
+
+  // Leaving a conversation closes its private messages.
+  useEffect(() => () => {
+    if (conversationId && usePrivateMessageStore.getState().openConversationId === conversationId) {
+      usePrivateMessageStore.getState().close();
+    }
+  }, [conversationId]);
+
+  // The private panel and the roleplay tools share the side of the transcript.
+  useEffect(() => {
+    if (privateOpen) setShowWorldState(false);
+  }, [privateOpen]);
   useEffect(() => {
     if (useGroupPath && groupState) {
       if (groupState === 'CHARACTER_RESPONDING' || groupState === 'INITIALIZING') {
@@ -457,11 +514,13 @@ export const ChatInterface = ({ className }: ChatInterfaceProps) => {
     }
   }, [sendTypingIndicator]);
 
-  const handleSendMessage = async () => {
-    if (sendInFlightRef.current || (!message.trim() && attachments.length === 0)) return;
+  /** Sends the composer's text, or `dictated` when the message came from voice input. */
+  const handleSendMessage = async (dictated?: string) => {
+    const draft = dictated ?? message;
+    if (sendInFlightRef.current || (!draft.trim() && attachments.length === 0)) return;
     sendInFlightRef.current = true;
 
-    const messageContent = message.trim();
+    const messageContent = draft.trim();
     const files = [...attachments];
 
     // Clear input immediately for better UX
@@ -668,7 +727,17 @@ export const ChatInterface = ({ className }: ChatInterfaceProps) => {
         narratorMode,
         onNarratorModeChange: setNarratorMode,
         toolsOpen: showWorldState,
-        onToggleTools: () => setShowWorldState((open) => !open),
+        onToggleTools: () => {
+          if (!showWorldState) closePrivate();
+          setShowWorldState(!showWorldState);
+        },
+      }
+    : undefined;
+  const privateControls: PrivateMessagesHeaderControls | undefined = privateEnabled && conversationId
+    ? {
+        open: privateOpen,
+        unreadCount: privateMessaging.unreadCount,
+        onToggle: () => (privateOpen ? closePrivate() : openPrivate(conversationId)),
       }
     : undefined;
   const regularToolbar = <>
@@ -712,6 +781,7 @@ export const ChatInterface = ({ className }: ChatInterfaceProps) => {
                 setShowCharacterSelector(false);
               }}
               roleplay={roleplayControls}
+              privateMessages={privateControls}
             />
         ) : (
           chatToolbarHost ? createPortal(regularToolbar, chatToolbarHost) : (
@@ -800,18 +870,30 @@ export const ChatInterface = ({ className }: ChatInterfaceProps) => {
             />
           </Suspense>
         )}
+
+        {privateOpen && conversationId && (
+          <PrivateMessagesPanel
+            conversationId={conversationId}
+            participants={participants}
+            messaging={privateMessaging}
+          />
+        )}
       </div>
 
-      {/* Input area */}
+      {/* Input area. On phones the private panel brings its own composer. */}
       <div className={cn(
-        'shrink-0 bg-background px-3 pb-2 pt-1 sm:px-6 sm:pb-3'
+        'shrink-0 bg-background px-3 pb-2 pt-1 sm:px-6 sm:pb-3',
+        privateOpen && 'max-md:hidden'
       )}>
         <ChatInput
+          key={conversationId ?? 'new'}
           className="mx-auto max-w-3xl"
           ref={textareaRef}
           value={message}
           onChange={handleMessageChange}
-          onSend={handleSendMessage}
+          onSend={(dictated) => void handleSendMessage(dictated)}
+          onVoiceInputStart={stopAllTTS}
+          onVoiceActivity={sendTypingIndicator}
           onStop={handleStopGeneration}
           isGenerating={isGenerating}
           isDisabled={false}

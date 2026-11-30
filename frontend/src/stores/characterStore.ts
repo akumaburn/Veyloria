@@ -17,6 +17,7 @@ import {
   UPDATE_CHARACTER_MUTATION,
   DELETE_CHARACTER_MUTATION,
   CLONE_CHARACTER_MUTATION,
+  REGENERATE_PORTRAIT_MUTATION,
   GENERATE_CHARACTER_MUTATION,
   GENERATE_CHARACTER_ROSTER_MUTATION,
   CREATE_CHARACTER_ROSTER_MUTATION,
@@ -76,6 +77,12 @@ interface CharacterState {
   updateCharacter: (id: string, updates: Partial<Character>) => Promise<void>;
   deleteCharacter: (id: string) => Promise<void>;
   cloneCharacter: (id: string, newName: string) => Promise<Character | null>;
+  /**
+   * Re-renders a character's portrait server-side and folds the fresh row
+   * into the store; the host's portrait polling takes it from there.
+   * Rejects with the server's refusal message.
+   */
+  regeneratePortrait: (id: string) => Promise<void>;
   generateCharacter: (prompt: string, signal?: AbortSignal) => Promise<CharacterDraft | null>;
   generateCharacterRoster: (
     prompt: string,
@@ -185,6 +192,24 @@ export const useCharacterStore = create<CharacterState>()(
           });
         },
 
+        regeneratePortrait: async (id: string) => {
+          const { data } = await apolloClient.mutate({
+            mutation: REGENERATE_PORTRAIT_MUTATION,
+            variables: { id },
+          });
+          const fresh: Character | null = data?.regeneratePortrait ?? null;
+          if (!fresh) return;
+          set((state) => {
+            const index = state.characters.findIndex((c: Character) => c.id === fresh.id);
+            if (index >= 0) {
+              state.characters[index] = fresh;
+            } else {
+              state.characters.push(fresh);
+            }
+            state.userCharacters = state.characters.filter((c: Character) => !c.isPublic);
+            state.publicCharacters = state.characters.filter((c: Character) => c.isPublic);
+          });
+        },
         fetchCharacter: async (id: string) => {
           try {
             const { data } = await apolloClient.query({

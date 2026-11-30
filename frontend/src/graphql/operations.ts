@@ -164,6 +164,7 @@ export const CONVERSATION_FRAGMENT = gql`
       }
       turnOrder
       isActive
+      isIntroduced
       responseCount
     }
     # Roleplay fields
@@ -268,6 +269,7 @@ export const MESSAGE_FRAGMENT = gql`
     isDeleted
     userId
     characterId
+    privateCharacterId
     isInterjection
     messageType
     battleId
@@ -482,6 +484,15 @@ export const CHARACTERS_QUERY = gql`
       }
       totalCount
       hasMore
+    }
+  }
+  ${CHARACTER_FRAGMENT}
+`;
+
+export const REGENERATE_PORTRAIT_MUTATION = gql`
+  mutation RegeneratePortrait($id: String!) {
+    regeneratePortrait(id: $id) {
+      ...CharacterFields
     }
   }
   ${CHARACTER_FRAGMENT}
@@ -1163,6 +1174,7 @@ export const CONVERSATION_CHARACTER_FRAGMENT = gql`
     }
     joinedAt
     isActive
+    isIntroduced
     turnOrder
     responseCount
     lastResponseAt
@@ -1755,4 +1767,58 @@ export const ADJUST_CHARACTER_ALIGNMENT_MUTATION = gql`
     }
   }
   ${ALIGNMENT_FRAGMENT}
+`;
+
+// ============================================
+// PRIVATE MESSAGES (group chats and roleplays)
+// ============================================
+
+/** Fields of one private message; private threads never carry attachments or reactions. */
+export const PRIVATE_MESSAGE_FRAGMENT = gql`
+  fragment PrivateMessageFields on Message {
+    id
+    seq
+    content
+    role
+    displayName
+    createdAt
+    characterId
+    privateCharacterId
+  }
+`;
+
+export const PRIVATE_THREADS_QUERY = gql`
+  query PrivateThreads($conversationId: String!) {
+    privateThreads(conversationId: $conversationId) {
+      characterId
+      messageCount
+      lastSeq
+      lastMessage {
+        ...PrivateMessageFields
+      }
+    }
+  }
+  ${PRIVATE_MESSAGE_FRAGMENT}
+`;
+
+export const PRIVATE_MESSAGES_QUERY = gql`
+  query PrivateMessages($conversationId: String!, $characterId: String!, $limit: Int, $before: String) {
+    privateMessages(conversationId: $conversationId, characterId: $characterId, limit: $limit, before: $before) {
+      items {
+        ...PrivateMessageFields
+      }
+      hasMore
+      cursor
+    }
+  }
+  ${PRIVATE_MESSAGE_FRAGMENT}
+`;
+
+export const SEND_PRIVATE_MESSAGE_MUTATION = gql`
+  mutation SendPrivateMessage($input: SendPrivateMessageInput!) {
+    sendPrivateMessage(input: $input) {
+      ...PrivateMessageFields
+    }
+  }
+  ${PRIVATE_MESSAGE_FRAGMENT}
 `;

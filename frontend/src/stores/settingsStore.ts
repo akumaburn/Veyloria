@@ -175,7 +175,7 @@ interface SettingsState {
 // Preset functionality is handled locally in the frontend only
 
 const defaultLLMSettings: LLMSettings = {
-  temperature: 0.7,
+  temperature: 1,
   maxTokens: -1,  // -1 means unlimited (backend converts to 1024000)
   topP: 0.9,
   topK: 40,

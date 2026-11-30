@@ -53,6 +53,54 @@ class CharacterRosterGeneratorTest {
         for (int i = 0; i < 2; i++)
             assertTrue(unique.add(parsed.getJsonObject(i).getString("name").toLowerCase()));
     }
+    @Test void aTitleVariantCountsAsADuplicate() {
+        JsonArray cast = cast(2);
+        cast.getJsonObject(0).put("name", "Elara Vance").put("role", "First-Year Student");
+        cast.getJsonObject(1).put("name", "Professor Elara Vance").put("role", "Dean of Students");
+        JsonArray parsed = CharacterRosterGenerator.parse(json(cast), CONTEXT, 2);
+        assertEquals("Elara Vance", parsed.getJsonObject(0).getString("name"));
+        assertNotEquals("Professor Elara Vance", parsed.getJsonObject(1).getString("name"),
+            "a title variant of a used name must be renamed, not kept");
+    }
+
+    @Test void stripTitleRemovesStackedHonorifics() {
+        assertEquals("Elara Vance", CharacterRosterGenerator.stripTitle("Professor Elara Vance"));
+        assertEquals("Elara Vance", CharacterRosterGenerator.stripTitle("Dr. Professor Elara Vance"));
+        // No title, nothing stripped; case is the caller's concern.
+        assertEquals("elara vance", CharacterRosterGenerator.stripTitle("elara vance"));
+        assertEquals("Isaac Newton", CharacterRosterGenerator.stripTitle("Sir Isaac Newton"));
+    }
+
+    @Test void aRosterMemberCannotTakeALibraryName() {
+        JsonArray cast = cast(2);
+        cast.getJsonObject(0).put("name", "Professor Elara Vance").put("role", "Dean of Students");
+        cast.getJsonObject(1).put("name", "Tomas Ironwood").put("role", "Groundskeeper");
+        JsonArray parsed = CharacterRosterGenerator.parse(json(cast), CONTEXT, 2,
+                java.util.List.of("Elara Vance"));
+        String name = parsed.getJsonObject(0).getString("name");
+        assertEquals("Professor Elara Vance (Dean of Students)", name,
+            "the library holds Elara Vance; a title variant is renamed like any duplicate");
+    }
+
+    @Test void aRelationshipToALibraryNameIsDroppedNotCorrupted() {
+        JsonArray cast = cast(2);
+        cast.getJsonObject(0).put("name", "Tomas Ironwood").put("role", "Groundskeeper");
+        cast.getJsonObject(1).put("name", "Mira Solen").put("role", "Librarian");
+        cast.getJsonObject(0).getJsonArray("relationships").getJsonObject(0)
+                .put("targetName", "Elara Vance");
+        JsonArray parsed = CharacterRosterGenerator.parse(json(cast), CONTEXT, 2,
+                java.util.List.of("Elara Vance"));
+        // The unresolvable relationship is dropped, but the cast must stay
+        // connected, so the repair step bridges the member to another instead.
+        for (int i = 0; i < 2; i++) {
+            JsonArray relationships = parsed.getJsonObject(i).getJsonArray("relationships");
+            assertEquals(1, relationships.size());
+            int target = relationships.getJsonObject(0).getInteger("targetIndex");
+            assertNotEquals(i, target, "a bridge must point at another member");
+            assertTrue(target >= 0 && target < 2, "target stays inside the cast: " + target);
+        }
+    }
+
     @Test void repairsUnknownSelfDuplicateAndDisconnectedRelationships() {
         for (String target : new String[]{"Missing person", "Person 0"}) {
             JsonArray cast = cast(2);

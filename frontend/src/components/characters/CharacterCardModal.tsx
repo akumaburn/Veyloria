@@ -1,11 +1,12 @@
 import { usePortraitPolling } from '@/hooks/usePortraitRefresh';
 import { useQuery } from '@apollo/client';
-import { Bot, Loader2, Tag } from 'lucide-react';
+import { Bot, Loader2, MessageSquareLock, Tag } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import { CHARACTER_QUERY } from '@/graphql/operations';
 import { CHARACTER_STATS_QUERY } from '@/graphql/roleplay-operations';
 import type { Character, CharacterStat } from '@/graphql/types';
 import { useCharacterCardStore } from '@/stores/characterCardStore';
+import { usePrivateMessageStore } from '@/stores/privateMessageStore';
 import { CharacterPortrait } from './CharacterPortrait';
 import { cn } from '@/lib/utils';
 import { displayAvatar } from '@/lib/avatar';
@@ -204,11 +205,14 @@ function CharacterCardBody({
   stats,
   conversationId,
   onPortraitComplete,
+  onMessagePrivately,
 }: {
   character: Character;
   stats: CharacterStat[];
   conversationId?: string;
   onPortraitComplete?: () => void;
+  /** Present when the character is in the open group scene and can be messaged privately. */
+  onMessagePrivately?: () => void;
 }) {
   const tags = character.tags ?? [];
   const facts = [
@@ -247,7 +251,7 @@ function CharacterCardBody({
             <Bot size={28} className="text-secondary-foreground sm:size-8" />
           </div>
         )}
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           {character.category && (
             <p className="text-xs text-muted-foreground">{character.category}</p>
           )}
@@ -263,6 +267,16 @@ function CharacterCardBody({
                 </li>
               ))}
             </ul>
+          )}
+          {onMessagePrivately && (
+            <button
+              type="button"
+              onClick={onMessagePrivately}
+              className="mt-3 inline-flex min-h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-sm font-medium text-foreground transition-colors duration-150 hover:border-primary hover:text-primary"
+            >
+              <MessageSquareLock size={15} aria-hidden="true" />
+              Message privately
+            </button>
           )}
         </div>
       </div>
@@ -312,6 +326,9 @@ export function CharacterCardModal() {
   const characterId = useCharacterCardStore((state) => state.characterId);
   const conversationId = useCharacterCardStore((state) => state.conversationId);
   const closeCharacterCard = useCharacterCardStore((state) => state.closeCharacterCard);
+  const reachable = usePrivateMessageStore((state) =>
+    !!conversationId && !!characterId && (state.reachable[conversationId]?.includes(characterId) ?? false));
+  const openPrivate = usePrivateMessageStore((state) => state.open);
 
   const { data, loading, error, refetch } = useQuery<{ character: Character | null }>(CHARACTER_QUERY, {
     variables: { id: characterId ?? '' },
@@ -364,6 +381,10 @@ export function CharacterCardModal() {
           stats={stats}
           conversationId={conversationId ?? undefined}
           onPortraitComplete={() => void refetch()}
+          onMessagePrivately={reachable && conversationId && characterId ? () => {
+            closeCharacterCard();
+            openPrivate(conversationId, characterId);
+          } : undefined}
         />
       ) : (
         <p className="py-8 text-sm text-muted-foreground">

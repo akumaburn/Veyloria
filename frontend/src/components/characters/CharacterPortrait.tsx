@@ -7,7 +7,11 @@
  * reference crops used for identity consistency.
  *
  * Generation is conversation-scoped (the render job belongs to a story), so
- * the action is only available when the card was opened from a story.
+ * the action is only available when the card was opened from a story. The
+ * image shown is the character's current portrait wherever it was rendered:
+ * the character generator renders outside any story, and a portrait rendered
+ * in another story is still this character's face. This story's own render
+ * jobs supply only the in-progress and failed states.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -20,6 +24,7 @@ import {
 } from '@/hooks/useRoleplay';
 import type { Character } from '@/graphql/types';
 import { cn } from '@/lib/utils';
+import { displayAvatar, isServerGeneratedAvatar } from '@/lib/avatar';
 
 interface CharacterPortraitProps {
   character: Character;
@@ -44,15 +49,17 @@ export function CharacterPortrait({ character, conversationId, onPortraitComplet
     if (imageEvent) void refetch();
   }, [imageEvent, refetch]);
 
+  const inFlight = !isTerminal && !!latest;
+
   // Poll while a render is in flight; stop at a terminal status.
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   useEffect(() => {
-    if (isTerminal || !conversationId) return;
+    if (!inFlight || !conversationId) return;
     pollingRef.current = setInterval(() => void refetch(), POLL_INTERVAL_MS);
     return () => {
       if (pollingRef.current) clearInterval(pollingRef.current);
     };
-  }, [isTerminal, conversationId, refetch, latest?.imageId]);
+  }, [inFlight, conversationId, refetch, latest?.imageId]);
 
   const handleGenerate = async () => {
     if (!conversationId) return;
@@ -69,8 +76,13 @@ export function CharacterPortrait({ character, conversationId, onPortraitComplet
     }
   };
 
-  const hasPortrait = latest?.status === 'complete' && !!latest.filePath;
-  const inFlight = !isTerminal && !!latest;
+  // A completed render here is linked to the avatar server-side; until the
+  // card's character refetch lands, show the render itself.
+  const renderedHere = latest?.status === 'complete' && latest.filePath ? latest.filePath : undefined;
+  const avatar = displayAvatar(character.avatar);
+  const portraitUrl = renderedHere ?? avatar;
+  const hasPortrait = Boolean(portraitUrl);
+  const generated = Boolean(renderedHere) || isServerGeneratedAvatar(character.avatar);
   // Live render percentage from the character row (0-100 from the ComfyUI
   // sweep, null while the prompt is still in ComfyUI's own queue).
   const portraitPct =
@@ -81,11 +93,11 @@ export function CharacterPortrait({ character, conversationId, onPortraitComplet
   // Notify the parent exactly once per completed portrait.
   const notifiedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (hasPortrait && latest && notifiedRef.current !== latest.imageId) {
+    if (renderedHere && latest && notifiedRef.current !== latest.imageId) {
       notifiedRef.current = latest.imageId;
       onPortraitComplete?.();
     }
-  }, [hasPortrait, latest, onPortraitComplete]);
+  }, [renderedHere, latest, onPortraitComplete]);
 
   return (
     <section aria-label="Character portrait" className="rounded-2xl border border-border bg-card p-4">
@@ -102,15 +114,15 @@ export function CharacterPortrait({ character, conversationId, onPortraitComplet
             isLoading={generating}
             disabled={inFlight}
           >
-            {hasPortrait ? 'Regenerate' : 'Generate'}
+            {generated ? 'Regenerate' : 'Generate'}
           </Button>
         )}
       </div>
 
       <div className="mt-3">
-        {hasPortrait ? (
+        {!inFlight && hasPortrait ? (
           <img
-            src={latest!.filePath}
+            src={portraitUrl}
             alt={`${character.name} portrait`}
             className="aspect-square w-full max-w-64 rounded-xl border border-border object-cover"
           />
@@ -146,7 +158,13 @@ export function CharacterPortrait({ character, conversationId, onPortraitComplet
         )}
       </div>
 
-      {(lastError || (latest?.status === 'failed' && lastError)) && (
+      {hasPortrait && !inFlight && latest?.status === 'failed' && !lastError && (
+        <p role="alert" className="mt-2 text-xs text-destructive">
+          The last portrait render failed, so this is the previous portrait. Check the ComfyUI server in
+          Settings → ComfyUI and try again.
+        </p>
+      )}
+      {lastError && (
         <p role="alert" className={cn('mt-2 text-xs text-destructive')}>
           {lastError}
         </p>

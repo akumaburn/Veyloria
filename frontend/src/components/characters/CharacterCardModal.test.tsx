@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { Character, CharacterStat } from '@/graphql/types';
 import { CharacterCardModal } from './CharacterCardModal';
 import { useCharacterCardStore } from '@/stores/characterCardStore';
+import { usePrivateMessageStore } from '@/stores/privateMessageStore';
 
 const mocks = vi.hoisted(() => ({
   data: undefined as { character: Character | null } | undefined,
@@ -169,4 +170,26 @@ it('reports a character that is no longer available', () => {
   render(<CharacterCardModal />);
 
   expect(screen.getByText('This character is no longer available.')).toBeInTheDocument();
+});
+
+it('offers a private message to a character in the open group scene', async () => {
+  const user = userEvent.setup();
+  usePrivateMessageStore.setState({ openConversationId: null, openCharacterId: null, reachable: { 'conversation-1': [elara.id] } });
+  useCharacterCardStore.setState({ characterId: elara.id, conversationId: 'conversation-1' });
+  render(<CharacterCardModal />);
+
+  await user.click(screen.getByRole('button', { name: 'Message privately' }));
+
+  expect(usePrivateMessageStore.getState()).toMatchObject({
+    openConversationId: 'conversation-1',
+    openCharacterId: elara.id,
+  });
+  expect(useCharacterCardStore.getState().characterId).toBeNull();
+});
+
+it('offers no private message outside a group scene', () => {
+  usePrivateMessageStore.setState({ reachable: { 'conversation-1': ['someone-else'] } });
+  useCharacterCardStore.setState({ characterId: elara.id, conversationId: 'conversation-1' });
+  render(<CharacterCardModal />);
+  expect(screen.queryByRole('button', { name: 'Message privately' })).not.toBeInTheDocument();
 });

@@ -154,7 +154,7 @@ CREATE TABLE user_settings (
     fk_userUUID VARCHAR(36) PRIMARY KEY,
     theme VARCHAR(50) DEFAULT 'dark',
     language VARCHAR(10) DEFAULT 'en',
-    llmTemperature FLOAT DEFAULT 0.7,
+    llmTemperature FLOAT DEFAULT 1.0,
     llmMaxTokens INT DEFAULT -1,
     llmTopP FLOAT DEFAULT 0.9,
     llmTopK INT DEFAULT 40,
@@ -201,7 +201,7 @@ CREATE TABLE `character` (
     conversationCount INT DEFAULT 0,
     usageCount INT DEFAULT 0,
     rating DOUBLE DEFAULT 0.0,
-    temperature DOUBLE DEFAULT 0.7,
+    temperature DOUBLE DEFAULT 1.0,
     maxTokens INT DEFAULT 2000,
     topP DOUBLE DEFAULT 0.9,
     topK INT DEFAULT 40,
@@ -533,6 +533,14 @@ CREATE TABLE message (
     sceneId VARCHAR(36),                         -- Scene this message belongs to
     messageType VARCHAR(50) DEFAULT 'dialogue',  -- dialogue, narration, action, ooc, system, dice
     visibilityOverride JSON,                     -- Explicit visibility for whispers/secrets
+    -- Private direct messages inside a group conversation: one human player
+    -- and one character. Both NULL for a message the whole group shared.
+    privateCharacterId VARCHAR(36),
+    privateUserId VARCHAR(36),
+    -- Characters present when a shared message was sent (JSON array of
+    -- character ids). NULL means everyone: messages from before presence was
+    -- recorded, and conversations without a cast.
+    audience JSON,
     agentMetadata JSON,                          -- Pipeline agent annotations
     editCount INT DEFAULT 0,
     -- Generation statistics
@@ -565,6 +573,8 @@ CREATE TABLE message (
     INDEX idx_message_conv_created (conversationId, createdAt DESC),
     -- Backs the primary message-list ordering: WHERE conversationId=? ORDER BY seq.
     INDEX idx_message_conv_seq (conversationId, seq),
+    -- Backs private thread reads: WHERE conversationId=? AND privateUserId=? AND privateCharacterId=? ORDER BY seq.
+    INDEX idx_message_private (conversationId, privateUserId, privateCharacterId, seq),
     UNIQUE KEY uniq_msg_seq (seq),
     INDEX idx_message_encoding (messageEncoding)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -1095,7 +1105,7 @@ CREATE TABLE comfyui_workflow (
 
 -- Built-in phase 1 workflow templates (fixed ids; idempotent).
 INSERT IGNORE INTO comfyui_workflow (workflowId, name, description, workflowJson, triggerType, defaultParams, isBuiltIn) VALUES
-('b0000000-0000-4000-8000-000000000001', 'Built-in character portrait', 'Phase 1 character portrait template. Standard node graph. The builder injects the LoRA stage and per-run prompts.', '{"1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":""}},"2":{"class_type":"CLIPTextEncode","inputs":{"text":"photorealistic portrait, realistic skin texture, natural facial features, highly detailed, sharp focus","clip":["1",1]}},"3":{"class_type":"CLIPTextEncode","inputs":{"text":"low quality, blurry, deformed, disfigured, bad anatomy, watermark, text, anime, cartoon, illustration, painting, 3d render, cgi, stylized, sketch, drawing, flat color","clip":["1",1]}},"4":{"class_type":"EmptyLatentImage","inputs":{"width":832,"height":1216,"batch_size":1}},"5":{"class_type":"KSampler","inputs":{"model":["1",0],"positive":["2",0],"negative":["3",0],"latent_image":["4",0],"seed":0,"steps":20,"cfg":7.0,"sampler_name":"euler_ancestral","scheduler":"normal","denoise":1.0}},"6":{"class_type":"VAEDecode","inputs":{"samples":["5",0],"vae":["1",2]}},"7":{"class_type":"SaveImage","inputs":{"images":["6",0],"filename_prefix":"chatllm_portrait"}}}', 'character_portrait', '{"width":832,"height":1216,"steps":20,"cfg":7,"sampler":"euler_ancestral","lora":""}', TRUE);
+('b0000000-0000-4000-8000-000000000001', 'Built-in character portrait', 'Phase 1 character portrait template. Standard node graph. The builder injects the LoRA stage and per-run prompts.', '{"1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":""}},"2":{"class_type":"CLIPTextEncode","inputs":{"text":"photorealistic portrait, realistic skin texture, natural facial features, highly detailed, sharp focus","clip":["1",1]}},"3":{"class_type":"CLIPTextEncode","inputs":{"text":"low quality, blurry, deformed, disfigured, bad anatomy, watermark, text, anime, cartoon, illustration, painting, 3d render, cgi, stylized, sketch, drawing, flat color","clip":["1",1]}},"4":{"class_type":"EmptyLatentImage","inputs":{"width":1024,"height":1024,"batch_size":1}},"5":{"class_type":"KSampler","inputs":{"model":["1",0],"positive":["2",0],"negative":["3",0],"latent_image":["4",0],"seed":0,"steps":20,"cfg":7.0,"sampler_name":"euler_ancestral","scheduler":"normal","denoise":1.0}},"6":{"class_type":"VAEDecode","inputs":{"samples":["5",0],"vae":["1",2]}},"7":{"class_type":"SaveImage","inputs":{"images":["6",0],"filename_prefix":"chatllm_portrait"}}}', 'character_portrait', '{"width":1024,"height":1024,"steps":20,"cfg":7,"sampler":"euler_ancestral","lora":""}', TRUE);
 
 INSERT IGNORE INTO comfyui_workflow (workflowId, name, description, workflowJson, triggerType, defaultParams, isBuiltIn) VALUES
 ('b0000000-0000-4000-8000-000000000002', 'Built-in scene background', 'Phase 1 background template: environment only, no people in frame. Weather, time, and mood tags come from the conversation world state.', '{"1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":""}},"2":{"class_type":"CLIPTextEncode","inputs":{"text":"photorealistic landscape, natural environment, atmospheric lighting, highly detailed, sharp focus","clip":["1",1]}},"3":{"class_type":"CLIPTextEncode","inputs":{"text":"low quality, blurry, people, person, human, character, figure, watermark, text, anime, cartoon, illustration, painting, 3d render, cgi, stylized, sketch, drawing, flat color","clip":["1",1]}},"4":{"class_type":"EmptyLatentImage","inputs":{"width":1344,"height":768,"batch_size":1}},"5":{"class_type":"KSampler","inputs":{"model":["1",0],"positive":["2",0],"negative":["3",0],"latent_image":["4",0],"seed":0,"steps":20,"cfg":7.0,"sampler_name":"euler_ancestral","scheduler":"normal","denoise":1.0}},"6":{"class_type":"VAEDecode","inputs":{"samples":["5",0],"vae":["1",2]}},"7":{"class_type":"SaveImage","inputs":{"images":["6",0],"filename_prefix":"chatllm_scene"}}}', 'scene_change', '{"width":1344,"height":768,"steps":20,"cfg":7,"sampler":"euler_ancestral","lora":""}', TRUE);

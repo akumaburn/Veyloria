@@ -127,8 +127,7 @@ public class CastingDirectorAgent extends BaseAgent {
         }
         userPrompt.append("=== EXISTING CHARACTERS IN SCENE ===\n");
         for (String charId : context.getCharacterIdsInScene()) {
-            String name = context.getCharacterNames() != null
-                ? context.getCharacterNames().getString(charId, charId) : charId;
+            String name = PromptNames.nameOf(context, charId);
             userPrompt.append("- ").append(name).append(" (characterId: ").append(charId);
             String pronouns = context.getCharacterPronouns() != null
                 ? context.getCharacterPronouns().getString(charId) : null;

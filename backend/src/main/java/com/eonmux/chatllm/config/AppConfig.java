@@ -280,13 +280,13 @@ public class AppConfig {
 
     // ---- LLM Sampling defaults ----
 
-    @ConfigProperty(name = "chatllm.llm.temperature", defaultValue = "0.7")
+    @ConfigProperty(name = "chatllm.llm.temperature", defaultValue = "1.0")
     float llmTemperature;
 
-    @ConfigProperty(name = "chatllm.llm.top-p", defaultValue = "0.95")
+    @ConfigProperty(name = "chatllm.llm.top-p", defaultValue = "0.9")
     float llmTopP;
 
-    @ConfigProperty(name = "chatllm.llm.top-k", defaultValue = "20")
+    @ConfigProperty(name = "chatllm.llm.top-k", defaultValue = "40")
     int llmTopK;
 
     @ConfigProperty(name = "chatllm.llm.min-p", defaultValue = "0.0")
@@ -609,6 +609,15 @@ public class AppConfig {
 
     @ConfigProperty(name = "chatllm.llm.conversation-history-limit", defaultValue = "10")
     int llmConversationHistoryLimit;
+
+    // ---- Private conversations in group chats ----
+    /** Characters may take the player aside on their own, after a completed group round. */
+    @ConfigProperty(name = "chatllm.private-messages.character-initiative", defaultValue = "true")
+    boolean privateCharacterInitiative;
+
+    /** Group rounds the player must play between two private conversations a character starts. */
+    @ConfigProperty(name = "chatllm.private-messages.initiative-cooldown-rounds", defaultValue = "4")
+    int privateInitiativeCooldownRounds;
 
     @ConfigProperty(name = "chatllm.llm.context-custom")
     Optional<String> llmContextCustom;

@@ -13,12 +13,14 @@ import {
   Heart,
   Image,
   Loader2,
+  RefreshCw,
   Scale,
   Sparkles,
   Terminal,
   User,
   X,
 } from 'lucide-react';
+import { useCharacterStore } from '@/stores/characterStore';
 import { CharacterAlignmentPanel } from '@/components/characters/CharacterAlignmentPanel';
 import { CharacterRelationshipsPanel } from '@/components/characters/CharacterRelationshipsPanel';
 import { AlignmentPicker } from '@/components/characters/AlignmentPicker';
@@ -72,7 +74,7 @@ export const defaultFormData: CharacterFormData = {
   name: '',
   description: '',
   systemPrompt: '',
-  temperature: 0.7,
+  temperature: 1,
   topP: 0.9,
   topK: 40,
   maxTokens: -1,
@@ -117,9 +119,9 @@ export function formDataFromCharacter(
     name: character.name,
     description: character.description || '',
     systemPrompt: character.systemPrompt || '',
-    temperature: character.temperature ?? 0.7,
-    topP: character.topP ?? 0.9,
-    topK: character.topK ?? 40,
+    temperature: character.temperature ?? defaultFormData.temperature,
+    topP: character.topP ?? defaultFormData.topP,
+    topK: character.topK ?? defaultFormData.topK,
     maxTokens: character.maxTokens ?? -1,
     repeatPenalty: character.repeatPenalty ?? 1.1,
     category: character.category || 'general',
@@ -245,6 +247,8 @@ export default function CharacterForm({
   const id = useId();
   const [tab, setTab] = useState<TabId>('identity');
   const [errors, setErrors] = useState<Partial<Record<keyof CharacterFormData, string>>>({});
+  const [regenError, setRegenError] = useState<string | null>(null);
+  const regeneratePortrait = useCharacterStore((state) => state.regeneratePortrait);
   const [tokenDraft, setTokenDraft] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState('');
   const [liveAlignment, setLiveAlignment] = useState<Alignment | null>(alignment ?? null);
@@ -466,13 +470,13 @@ export default function CharacterForm({
                   </p>
                 </div>
                 <div className="flex flex-wrap items-start gap-4">
-                  <div className="relative shrink-0">
+                  <div className="flex shrink-0 flex-col items-center">
                     {displayAvatar(formData.avatar) ? (
                       <>
                         <img
                           src={displayAvatar(formData.avatar)}
                           alt="Character avatar preview"
-                          className="border-border h-20 w-20 rounded-xl border object-cover"
+                          className="border-border h-40 w-40 rounded-xl border object-cover"
                         />
                         <button
                           type="button"
@@ -487,10 +491,10 @@ export default function CharacterForm({
                       <>
                         <div
                           title="Portrait generated on the server"
-                          className="border-input bg-muted/50 text-muted-foreground flex h-20 w-20 flex-col items-center justify-center gap-1.5 rounded-xl border"
+                          className="border-input bg-muted/50 text-muted-foreground flex h-40 w-40 flex-col items-center justify-center gap-1.5 rounded-xl border"
                         >
-                          <Sparkles size={22} aria-hidden />
-                          <span className="px-1 text-center text-[10px] font-medium leading-tight">
+                          <Sparkles size={28} aria-hidden />
+                          <span className="px-2 text-center text-xs font-medium leading-tight">
                             Generated on server
                           </span>
                         </div>
@@ -506,18 +510,56 @@ export default function CharacterForm({
                     ) : portraitStatus === 'queued' ? (
                       <div
                         role="status"
-                        className="from-primary/50 to-secondary flex h-20 w-20 flex-col items-center justify-center gap-1 rounded-xl bg-gradient-to-br"
+                        className="from-primary/50 to-secondary flex h-40 w-40 flex-col items-center justify-center gap-1 rounded-xl bg-gradient-to-br"
                       >
-                        <Loader2 size={24} className="animate-spin text-white" aria-hidden />
+                        <Loader2 size={32} className="animate-spin text-white" aria-hidden />
                         <span className="sr-only">Portrait rendering</span>
                         {portraitPct != null && (
                           <span className="text-2xs font-semibold text-white/80">{portraitPct}%</span>
                         )}
                       </div>
                     ) : (
-                      <div className="border-input bg-muted text-muted-foreground flex h-20 w-20 items-center justify-center rounded-xl border border-dashed">
+                      <div className="border-input bg-muted text-muted-foreground flex h-40 w-40 items-center justify-center rounded-xl border border-dashed">
                         <Image size={28} aria-hidden="true" />
                       </div>
+                    )}
+                    {characterId && (
+                      <div className="mt-3 flex w-40 justify-center">
+                        {portraitStatus === 'queued' ? (
+                          <span
+                            role="status"
+                            className="text-muted-foreground flex items-center gap-1.5 text-xs"
+                          >
+                            <Loader2 size={12} className="animate-spin" aria-hidden />
+                            Rendering portrait…
+                          </span>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            leftIcon={<RefreshCw size={13} aria-hidden />}
+                            onClick={() => {
+                              setRegenError(null);
+                              if (!characterId) return;
+                              regeneratePortrait(characterId).catch((error: unknown) => {
+                                setRegenError(
+                                  error instanceof Error && error.message
+                                    ? error.message
+                                    : 'The portrait could not be queued. Please try again.',
+                                );
+                              });
+                            }}
+                          >
+                            Regenerate portrait
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                    {regenError && (
+                      <p role="alert" className="mt-1 text-center text-xs text-destructive">
+                        {regenError}
+                      </p>
                     )}
                   </div>
                   <div className="min-w-0 flex-1 basis-48 space-y-4">

@@ -230,6 +230,7 @@ permissions. Public player actions remain available with narrator mode off.
 | Characters / rosters | `characters`, `characterGroups`, `generateCharacter`, `generateCharacterRoster`, `createCharacterRoster` |
 | Affinity / alignment | `characterAffinities`, `characterAlignments`, `setCharacterAffinity`, `adjustCharacterAlignment` |
 | Group membership | `conversationParticipants`, `inviteUserToConversation`, `respondToInvite`, `updateParticipant` |
+| Private messages ([guide](private-messages.md)) | `sendPrivateMessage`, `privateThreads`, `privateMessages`, `privateMessageStream` |
 | Story authoring | `storyTemplates`, `createRoleplayConversation`, `bookmarks`, `createBranch` |
 | Knowledge / agent config | `knowledgeEntries`, `agentRuns`, `agentModelConfig`, `updateAgentModelConfig` |
 | Community | `publishedStories`, `publishStory`, `rateStory`, `communityTemplates`, `submitTemplate` |

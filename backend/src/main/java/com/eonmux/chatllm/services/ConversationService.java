@@ -287,13 +287,13 @@ public class ConversationService {
                     LEFT JOIN user u ON m.ownerId = u.userUUID
                     LEFT JOIN conversation c ON m.conversationId = c.conversationGUID
                     LEFT JOIN `character` ch ON COALESCE(m.characterId, c.characterId) = ch.characterUUID
-                    WHERE m.conversationId = ?
+                    WHERE m.conversationId = ? AND (m.privateUserId IS NULL OR m.privateUserId = ?)
                     ORDER BY m.seq ASC
                     LIMIT ? OFFSET ?
                     """;
 
                 return pool.preparedQuery(query)
-                    .execute(Tuple.of(conversationId, limit, offset));
+                    .execute(Tuple.of(conversationId, userId, limit, offset));
             })
             .map(rows -> {
                 JsonArray messages = new JsonArray();
@@ -563,6 +563,7 @@ public class ConversationService {
             INNER JOIN message m ON c.conversationGUID = m.conversationId
             WHERE c.ownerId = ?
                 AND c.active = true
+                AND (m.privateUserId IS NULL OR m.privateUserId = c.ownerId)
                 AND (c.title LIKE ? OR m.content LIKE ?)
             GROUP BY c.conversationGUID
             ORDER BY matchCount DESC, c.lastModified DESC

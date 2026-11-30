@@ -705,7 +705,7 @@ public class GroupChatService {
         return pool.preparedQuery("""
                 SELECT seq, content, displayName, isBase64Encoded
                 FROM message
-                WHERE conversationId = ? AND role = 'user' AND isDeleted = FALSE
+                WHERE conversationId = ? AND role = 'user' AND isDeleted = FALSE AND privateCharacterId IS NULL
                 ORDER BY seq DESC
                 LIMIT 1
                 """).execute(Tuple.of(conversationId))
@@ -813,6 +813,7 @@ public class GroupChatService {
                 SELECT displayName
                 FROM message
                 WHERE conversationId = ? AND role = 'assistant' AND isDeleted = FALSE AND seq > ?
+                  AND privateCharacterId IS NULL
                 ORDER BY seq
                 """).execute(Tuple.of(conversationId, seq))
                 .map(rows -> {
@@ -830,6 +831,7 @@ public class GroupChatService {
                 SELECT characterId, content, isBase64Encoded
                 FROM message
                 WHERE conversationId = ? AND role = 'assistant' AND isDeleted = FALSE AND seq < ?
+                  AND privateCharacterId IS NULL
                 ORDER BY seq DESC
                 LIMIT 1
                 """).execute(Tuple.of(conversationId, seq))

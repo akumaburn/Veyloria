@@ -144,6 +144,7 @@ All decision calls use `BaseAgent.callJudgment` and `JudgmentProtocol`. The shar
 | Relationship bookkeeping | `{"change":null}` or one directed relationship delta under `change` | Apply and await the relationship service operation. |
 | World bookkeeping | `{"change":null}` or one world field/flag operation under `change` | Apply the world-state update. Separately resolved location/scene fields are forbidden. |
 | Narration, character or casting review | One strict Boolean `approved` verdict, with optional explanatory metadata; rejection requires a concrete reason | Approval, rejection, disabled review and invalid/unavailable review remain distinct. Never infer a verdict from raw text or repaired JSON. |
+| Private initiative | `{"whisper":false}` or one present character with `whisper:true` and a reason | The chosen character writes its own opening through the private reply path ([private messages](private-messages.md)). |
 | Proposed casting equipment review | One `approved` verdict and reason | Validate equipment plausibility separately; rejection stops the later casting review and prevents automatic approval. |
 | Battle adjudication | One chosen attempt's `outcome` and its coherent mechanical consequences | Validate the complete round and commit through the existing battle transaction. No narration or next options in this request. |
 
@@ -284,23 +285,39 @@ Pipeline, end to end:
 1. **Template** — `comfyui_workflow` rows (built-ins: `character_portrait`
    1024×1024, `scene_change` 1344×768) supply the workflow JSON, model, and
    default parameters. A `generateImage` input without width/height falls back
-   to the template's `defaultParams`.
-2. **Prompt enhancement** — `PromptEnhancer` appends the character's identity
-   fragment (name, age, description) after the trigger prefix so per-character
-   sheets keep a stable likeness.
-3. **Queue** — `ComfyUIQueueManager` holds at most `max-queue-size` (default 5)
+   to the template's `defaultParams`, except portraits: every
+   `character_portrait` (first portrait, character page, story card, image
+   gallery) renders at 1024×1024 and never reads the story's world state, so
+   regenerating keeps the same framing and prompt.
+2. **Default checkpoint** — the checkpoint comes from
+   `chatllm.comfyui.default-checkpoint` (`COMFYUI_DEFAULT_CHECKPOINT`) at
+   run time; stored templates keep an empty `ckpt_name` slot that the builder
+   fills per job, so switching checkpoints never rewrites templates.
+3. **Prompt enhancement** — `PromptEnhancer` builds SDXL prompts subject
+   first. A portrait is: subject (age, nationality, gender presentation and
+   life stage, e.g. "an 18-year-old young man"), presentation cues ("male,
+   masculine features"), one fixed head-and-shoulders framing,
+   hair/eyes/build with their nouns, the character's `appearance` (or
+   description), a neutral studio background, then a single quality suffix;
+   its negative prompt rejects the opposite presentation and age, then other
+   framings. Gender presentation comes from the `gender` field, falling back
+   to `pronouns` (`SubjectPresentation`). Character names, backstory and
+   image-reference panel labels never enter the text. Scene and action
+   images add world-state tags and the narrative.
+4. **Queue** — `ComfyUIQueueManager` holds at most `max-queue-size` (default 5)
    jobs and submits one concurrently to ComfyUI. It polls per-prompt progress
    with a timeout guard, then publishes `comfyui.job.complete` on the Vert.x
    event bus (`jobId`, `conversationId`, `resultUrl`, `seed`). Queue-full
    rejections are visible: the `generated_image` row is marked `failed` with a
    reason instead of sitting `pending`.
-4. **Completion** — the `comfyui.job.complete` consumer marks the row
+5. **Completion** — the `comfyui.job.complete` consumer marks the row
    `complete`, stores the peer's `/view` URL in `filePath`, and emits
    `IMAGE_GENERATED` per conversation.
-5. **References** — `SheetRefService` derives 8 active `character_visual_ref`
-   crops from a completed sheet. The row must carry a `characterId`
+6. **References** — `SheetRefService` derives 8 active `character_visual_ref`
+   crops from a completed H3 reference sheet (rows marked
+   `metadata.referenceSheet`); a single SDXL portrait is never cut into panels. The row must carry a `characterId`
    (pass it in the `generateImage` input) or no refs are derived.
-6. **Avatar** — when a 1024×1024 sheet with a `characterId` completes, the
+7. **Avatar** — when a portrait job (`setAvatar`/`autoPortrait`) with a `characterId` completes, the
    character's `avatar` is pointed at the new `/view` URL, so every avatar
    surface (character card, participant list, message list) picks the portrait
    up automatically.
@@ -313,7 +330,9 @@ row's metadata (`queued`/`complete`/`failed`).
 
 UI surfaces: the character card shows the latest portrait and a
 *Generate/Regenerate* action (`triggerType: character_portrait`, scoped to the
-story the card was opened from); the roleplay tool panel's **Images** tab offers
+story the card was opened from); the character form's avatar box (library page
+and settings) has a conversation-less *Regenerate portrait* backed by the
+`regeneratePortrait(id)` mutation; the roleplay tool panel's **Images** tab offers
 *Portrait* (per character) and *Scene* (`triggerType: scene_change`) quick
 actions plus a free-form prompt form; the **Settings → ComfyUI** tab shows live
 server status and the model/LoRA inventory.

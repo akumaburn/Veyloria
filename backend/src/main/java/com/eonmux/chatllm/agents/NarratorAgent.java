@@ -74,7 +74,7 @@ public class NarratorAgent extends BaseAgent {
                 .append("and what they can see. Never write their dialogue or decide their actions.\n\n");
         }
 
-        InventoryPrompt.appendCommittedActions(userPrompt, context);
+        InventoryPrompt.appendReadable(userPrompt, context);
 
         // World state
         if (context.getWorldState() != null) {
@@ -495,8 +495,7 @@ public class NarratorAgent extends BaseAgent {
         }
         userPrompt.append("=== CHARACTERS IN SCENE ===\n");
         for (String charId : context.getCharacterIdsInScene()) {
-            String name = context.getCharacterNames() != null
-                ? context.getCharacterNames().getString(charId, charId) : charId;
+            String name = PromptNames.nameOf(context, charId);
             userPrompt.append("- ").append(name);
             String pronouns = context.getCharacterPronouns() != null
                 ? context.getCharacterPronouns().getString(charId) : null;

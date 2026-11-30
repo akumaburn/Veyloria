@@ -17,6 +17,7 @@ and live code-first GraphQL schema remain authoritative for exact structures.
 | [Voice playback](voice-playback.md) | Ming startup/download, Voice Design, references, routing and buffered read-through |
 | [Character rosters](character-rosters.md) | Generating and saving a connected cast, story initialization and pacing |
 | [Character relationships](character-relationships.md) | Directional affinity, alignment, prompts and APIs |
+| [Private messages](private-messages.md) | Whispers in group scenes, character knowledge, character-started conversations and APIs |
 | [Prompt templates](prompt-templates.md) | LLM chat template detection and configuration |
 | [Git history sanitization audit](history-publication-audit.md) | Single-commit publication snapshot, hidden-directory policy and private recovery boundaries |
 | [Public release assessment](public-release.md) | Publication checks, limitations and operator checklist |

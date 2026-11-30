@@ -111,8 +111,7 @@ public class HighlighterAgent extends BaseAgent {
         }
         userPrompt.append("Characters present in the current scene (name → visibility id):\n");
         for (String charId : context.getCharacterIdsInScene()) {
-            String name = context.getCharacterNames() != null
-                ? context.getCharacterNames().getString(charId, charId) : charId;
+            String name = PromptNames.nameOf(context, charId);
             userPrompt.append("- ").append(name).append(" → ").append(charId);
             String pronouns = context.getCharacterPronouns() != null
                 ? context.getCharacterPronouns().getString(charId) : null;

@@ -409,7 +409,7 @@ public class BattleService {
             (SELECT 1 FROM conversation_character cc WHERE cc.conversationId = c.conversationGUID
              AND cc.characterId = ch.characterUUID AND cc.isActive = TRUE AND COALESCE(cc.isIntroduced, TRUE) = TRUE)
             """).execute(Tuple.of(conversation)).map(rows -> ServiceHelper.mapRowsToJsonArray(rows, "characterId", "name"));
-        var story = pool.preparedQuery("SELECT content, displayName, role FROM message WHERE conversationId = ? AND isDeleted = FALSE ORDER BY seq DESC LIMIT 12")
+        var story = pool.preparedQuery("SELECT content, displayName, role FROM message WHERE conversationId = ? AND isDeleted = FALSE AND privateCharacterId IS NULL ORDER BY seq DESC LIMIT 12")
             .execute(Tuple.of(conversation)).map(rows -> {
                 java.util.List<JsonObject> messages = new ArrayList<>();
                 rows.forEach(row -> messages.add(new JsonObject().put("content", row.getString("content"))

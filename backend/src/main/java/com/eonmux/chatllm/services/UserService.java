@@ -573,7 +573,7 @@ public class UserService {
         settings.setUserId(userId.toString());
         settings.setTheme("light");
         settings.setLanguage("en");
-        settings.setLlmTemperature(0.7f);
+        settings.setLlmTemperature(1.0f);
         settings.setLlmMaxTokens(-1);  // -1 means unlimited
         settings.setLlmTopP(0.9f);
         settings.setLlmTopK(40);

@@ -578,7 +578,7 @@ public class ComfyUIQueueManager {
      * Mark the row complete with the output image, then run the
      * post-completion work: the conversation image topic and, for portrait
      * jobs only ({@code $.setAvatar} or {@code $.autoPortrait} in the row
-     * metadata), the character's avatar and, for a 1024x1024 sheet, its
+     * metadata), the character's avatar and, for an H3 reference sheet, its
      * reference crops. A row that is already cancelled or failed is left
      * untouched and nothing else runs. Every query is bounded.
      */
@@ -617,7 +617,7 @@ public class ComfyUIQueueManager {
             publishImageGenerated(row);
             JsonObject metadata = ServiceHelper.safeGetJsonObject(row, "metadata");
             if (isPortraitJob(metadata)) {
-                applyPortrait(item, row);
+                applyPortrait(item, row, isReferenceSheet(metadata));
             }
         } catch (Throwable t) {
             log.error("Post-completion work failed for ComfyUI job {}: {}", item.getJobId(), t.toString(), t);
@@ -652,22 +652,26 @@ public class ComfyUIQueueManager {
         vertx.eventBus().publish(RoleplayEventAddresses.IMAGE_GENERATED + conversationId, event);
     }
 
+    /** True when the row is an H3 eight-panel sheet whose panels become reference crops. */
+    static boolean isReferenceSheet(JsonObject metadata) {
+        return metadata != null && Boolean.TRUE.equals(metadata.getValue("referenceSheet"));
+    }
+
     /**
      * Make a finished portrait the character's face. The stored avatar is the
      * render URL itself (the edit form masks pipeline /view links). The eight
-     * reference crops are derived only from a 1024x1024 sheet; other portrait
-     * sizes set the avatar alone.
+     * reference crops are derived only from an H3 reference sheet: a single
+     * SDXL portrait cut into panels would give the reference graph slices of
+     * one face labelled as back, arm and leg views.
      */
-    private void applyPortrait(QueueItem item, Row row) {
+    private void applyPortrait(QueueItem item, Row row, boolean referenceSheet) {
         String characterId = row.getString("characterId");
         if (characterId == null || characterId.isEmpty()) return;
         mysqlPool.preparedQuery("UPDATE `character` SET avatar = ? WHERE characterUUID = ?")
             .execute(Tuple.of(item.getResultUrl(), characterId))
             .await().atMost(Duration.ofSeconds(DB_TIMEOUT_SECONDS));
         log.info("Set character {} avatar from image {}", characterId, item.getJobId());
-        Integer w = row.getInteger("width");
-        Integer h = row.getInteger("height");
-        if (w != null && h != null && w == 1024 && h == 1024) {
+        if (referenceSheet) {
             sheetRefService.deriveReferences(characterId, item.getResultUrl())
                 .await().atMost(Duration.ofSeconds(DB_TIMEOUT_SECONDS * 3));
             log.info("Derived sheet reference crops for character {} from image {}", characterId, item.getJobId());

@@ -23,6 +23,7 @@ class GroupTurnLifecycleTest {
         bridge = new LLMBridge();
         bridge.vertx = vertx;
         bridge.mysqlPool = pool((sql, params) -> affected(1));
+        bridge.privateInitiativeService = mock(com.eonmux.chatllm.services.PrivateInitiativeService.class);
     }
 
     @AfterEach void close() { vertx.closeAndAwait(); }
@@ -107,6 +108,8 @@ class GroupTurnLifecycleTest {
         ((Uni<?>) method.invoke(bridge, "chat", "character", "owner")).await().indefinitely();
         assertEquals(java.util.List.of("waiting"), calls);
         verify(bridge.groupChatService, never()).selectNextCharacter(anyString());
+        // The player's turn reopening is when a character may take them aside.
+        verify(bridge.privateInitiativeService).considerAfterRound("chat");
     }
 
     @Test void anEmptyCastReleasesTheSessionInitClaim() throws Exception {

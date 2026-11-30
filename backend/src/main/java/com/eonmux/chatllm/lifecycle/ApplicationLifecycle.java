@@ -87,6 +87,7 @@ public class ApplicationLifecycle {
         runMigration("/db/migrations/image-workflow-templates.sql", "image workflow templates");
         runMigration("/db/migrations/image-workflow-templates-h3.sql", "H3 image workflow templates");
         runMigration("/db/migrations/generated-image-nullable-conversation.sql", "generated image nullable conversation");
+        runMigration("/db/migrations/sampling-defaults.sql", "sampling defaults");
         ensureColumn("character", "initialAffinityToUser",
                 "ALTER TABLE `character` ADD COLUMN initialAffinityToUser INT NOT NULL DEFAULT 0");
         ensureColumn("character", "initialAffinityFromUser",
@@ -99,6 +100,13 @@ public class ApplicationLifecycle {
                 "ALTER TABLE world_state ADD COLUMN currentArea VARCHAR(255) NULL");
         ensureColumn("world_state", "currentAreaId",
                 "ALTER TABLE world_state ADD COLUMN currentAreaId VARCHAR(36) NULL");
+        ensureColumn("message", "privateCharacterId",
+                "ALTER TABLE message ADD COLUMN privateCharacterId VARCHAR(36) NULL");
+        ensureColumn("message", "privateUserId",
+                "ALTER TABLE message ADD COLUMN privateUserId VARCHAR(36) NULL");
+        ensureColumn("message", "audience", "ALTER TABLE message ADD COLUMN audience JSON NULL");
+        ensureIndex("message", "idx_message_private",
+                "CREATE INDEX idx_message_private ON message (conversationId, privateUserId, privateCharacterId, seq)");
         for (String[] column : new String[][]{
                 {"gender", "ALTER TABLE `character` ADD COLUMN gender VARCHAR(60) NULL"},
                 {"pronouns", "ALTER TABLE `character` ADD COLUMN pronouns VARCHAR(40) NULL"},
@@ -134,6 +142,23 @@ public class ApplicationLifecycle {
             }
         } catch (Exception error) {
             throw new IllegalStateException("Unable to add column " + table + "." + column, error);
+        }
+    }
+
+    /** Creates an index only when it is absent, so repeated startups stay idempotent. */
+    private void ensureIndex(String table, String index, String ddl) {
+        try {
+            var rows = pool.preparedQuery(
+                            "SELECT COUNT(*) AS found FROM information_schema.statistics "
+                                    + "WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?")
+                    .execute(io.vertx.mutiny.sqlclient.Tuple.of(table, index))
+                    .await().atMost(java.time.Duration.ofSeconds(30));
+            if (rows.iterator().next().getLong("found") == 0) {
+                pool.query(ddl).execute().await().atMost(java.time.Duration.ofSeconds(120));
+                log.info("Added index {}.{}", table, index);
+            }
+        } catch (Exception error) {
+            throw new IllegalStateException("Unable to add index " + table + "." + index, error);
         }
     }
 

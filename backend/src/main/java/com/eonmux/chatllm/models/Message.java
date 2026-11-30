@@ -75,6 +75,11 @@ public class Message {
     private MessageType messageType = MessageType.DIALOGUE;
     @org.eclipse.microprofile.graphql.Ignore
     private JsonObject visibilityOverride;     // Explicit visibility for whispers/secrets
+    // Private direct message: the character in the thread. Null for a
+    // message the whole group shared.
+    private UUID privateCharacterId;
+    @org.eclipse.microprofile.graphql.Ignore
+    private UUID privateUserId;                // The player in the private thread
     @org.eclipse.microprofile.graphql.Ignore
     private JsonObject agentMetadata;          // Pipeline agent annotations
 

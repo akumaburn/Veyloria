@@ -33,12 +33,12 @@ public class StoryMessageService {
         String id=UUID.nameUUIDFromBytes((conversation+":"+event).getBytes(StandardCharsets.UTF_8)).toString();
         return pool.withTransaction(db -> db.preparedQuery("SELECT conversationGUID FROM conversation WHERE conversationGUID=? FOR UPDATE")
             .execute(Tuple.of(conversation))
-            .chain(ignored -> db.preparedQuery("SELECT c.conversationGUID FROM conversation c JOIN world_state w ON w.conversationId=c.conversationGUID WHERE c.conversationGUID=? AND w.currentAreaId=? AND c.currentSpeakerId IS NULL AND c.groupState=? AND (? IS NULL OR (SELECT m.messageUUID FROM message m WHERE m.conversationId=c.conversationGUID AND m.role='assistant' AND m.isDeleted=FALSE ORDER BY m.seq DESC LIMIT 1)=?) AND (? IS NULL OR (SELECT m.messageUUID FROM message m WHERE m.conversationId=c.conversationGUID AND m.role='user' AND m.isDeleted=FALSE ORDER BY m.seq DESC LIMIT 1)=?)")
+            .chain(ignored -> db.preparedQuery("SELECT c.conversationGUID FROM conversation c JOIN world_state w ON w.conversationId=c.conversationGUID WHERE c.conversationGUID=? AND w.currentAreaId=? AND c.currentSpeakerId IS NULL AND c.groupState=? AND (? IS NULL OR (SELECT m.messageUUID FROM message m WHERE m.conversationId=c.conversationGUID AND m.role='assistant' AND m.isDeleted=FALSE AND m.privateCharacterId IS NULL ORDER BY m.seq DESC LIMIT 1)=?) AND (? IS NULL OR (SELECT m.messageUUID FROM message m WHERE m.conversationId=c.conversationGUID AND m.role='user' AND m.isDeleted=FALSE AND m.privateCharacterId IS NULL ORDER BY m.seq DESC LIMIT 1)=?)")
                 .execute(Tuple.from(java.util.Arrays.asList(conversation,resident.getString("areaId"),boundary == null ? "WAITING_FOR_USER" : "CHARACTER_RESPONDING",boundary,boundary,trigger,trigger))))
             .chain(current -> {
                 if (current.size()==0) return io.smallrye.mutiny.Uni.createFrom().item(false);
-                return db.preparedQuery("INSERT IGNORE INTO message (messageUUID,conversationId,characterId,role,content,displayName,messageType,isBase64Encoded,messageEncoding,agentMetadata,sceneId) SELECT ?,?,?,'assistant',?,?,'DIALOGUE',FALSE,'plain',?,activeSceneId FROM conversation WHERE conversationGUID=?")
-                    .execute(Tuple.from(java.util.Arrays.asList(id,conversation,resident.getString("id"),words,resident.getString("name"),new JsonObject().put("storyEvent",event).encode(),conversation)))
+                return db.preparedQuery("INSERT IGNORE INTO message (messageUUID,conversationId,characterId,role,content,displayName,messageType,isBase64Encoded,messageEncoding,agentMetadata,sceneId,audience) SELECT ?,?,?,'assistant',?,?,'DIALOGUE',FALSE,'plain',?,activeSceneId,"+MessageVisibility.AUDIENCE_SNAPSHOT+" FROM conversation WHERE conversationGUID=?")
+                    .execute(Tuple.from(java.util.Arrays.asList(id,conversation,resident.getString("id"),words,resident.getString("name"),new JsonObject().put("storyEvent",event).encode(),conversation,conversation)))
                     .chain(insert -> insert.rowCount()==0 ? io.smallrye.mutiny.Uni.createFrom().item(false)
                         : db.preparedQuery("UPDATE conversation SET messageCount=COALESCE(messageCount,0)+1,lastMessageAt=NOW(),lastModified=NOW() WHERE conversationGUID=?")
                             .execute(Tuple.of(conversation)).replaceWith(true));
@@ -57,10 +57,12 @@ public class StoryMessageService {
         JsonObject metadata = new JsonObject().put("storyEvent", eventKey).put("battleId", battleId);
         return db.preparedQuery("""
             INSERT IGNORE INTO message (messageUUID, conversationId, role, content, displayName, messageType,
-                isBase64Encoded, messageEncoding, agentMetadata, sceneId)
-            SELECT ?, ?, 'system', ?, 'Narrator', 'NARRATION', FALSE, 'plain', ?, activeSceneId
+                isBase64Encoded, messageEncoding, agentMetadata, sceneId, audience)
+            SELECT ?, ?, 'system', ?, 'Narrator', 'NARRATION', FALSE, 'plain', ?, activeSceneId,
+            """ + MessageVisibility.AUDIENCE_SNAPSHOT + """
+
             FROM conversation WHERE conversationGUID = ?
-            """).execute(Tuple.of(id, conversationId, content, metadata.encode(), conversationId))
+            """).execute(Tuple.of(id, conversationId, content, metadata.encode(), conversationId, conversationId))
             .chain(rows -> rows.rowCount() == 0 ? Uni.createFrom().item(id)
                 : db.preparedQuery("UPDATE conversation SET messageCount = COALESCE(messageCount, 0) + 1, lastMessageAt = NOW(), lastModified = NOW() WHERE conversationGUID = ?")
                     .execute(Tuple.of(conversationId)).replaceWith(id));

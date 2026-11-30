@@ -110,6 +110,95 @@
   and preserve sentence phrasing while buffering unavoidable continuation splits.
 - Support narrator block playback and ordered autoplay/read-through with saved
   progress, player-message skipping, one-message lookahead and cancellation.
+- Add voice input to the composer through the browser's speech recognition, on
+  desktop and mobile. A live preview shows the draft, settled words and words
+  still being recognized; the player can discard (Esc), pause and resume, edit
+  the text, or send it (Enter). Choose the language under Settings › Voice.
+- Give the narrator character names instead of database ids for inventories and
+  committed inventory actions, so opening narration no longer names characters
+  by GUID; prompts never fall back to printing a raw id as a name.
+
+### Portraits match the character's gender and age
+
+- Derive gender presentation (gender field, falling back to pronouns) and life
+  stage for image prompts, and render SDXL subjects as "teenage boy",
+  "young man", "elderly woman" and the like instead of bare "man"/"woman".
+- Repeat the presentation with short cues ("male, masculine features") and
+  rule out the opposite presentation and age in the portrait negative prompt;
+  checkpoints biased toward young women drew men of every age as women.
+
+### Regenerate portraits from every editor
+
+- The character form (library page and settings) gains a *Regenerate portrait*
+  action next to the avatar, backed by the conversation-less
+  `regeneratePortrait` mutation; the chat card keeps its story-scoped one.
+
+### Character names stay distinct
+
+- Generation knows the names already in the owner's library: single-character
+  and roster prompts list them and are told not to reuse them (a title before
+  a used name counts as a reuse), and a generated character that repeats one
+  anyway is renamed instead of shipping as a near-duplicate.
+- Within one roster, a title variant of an already-used name ("Professor Elara
+  Vance" after "Elara Vance") is now treated as the duplicate it is, not a
+  second character.
+- A relationship pointing at a library-owned name resolves to nothing instead
+  of an invalid index; the connected-cast repair still bridges the gap.
+
+### Portrait checkpoint
+
+- The default ComfyUI checkpoint is now `40607Illustrious_v10.safetensors`
+  (was Phoenix10). Set `COMFYUI_DEFAULT_CHECKPOINT` to override; built-in
+  workflow templates pick this up at run time, so no stored template changes.
+- Portrait and scene prompts use Illustrious's own aesthetic tags
+  ("masterpiece, best quality, … semi-realistic, detailed skin") instead of
+  "photorealistic, realistic skin texture", which fought the base weights;
+  the negative no longer punishes "anime/illustration".
+- Order every prompt by declining token weight — quality tags lead, then the
+  subject with its gender/age cues directly beside it, framing, traits,
+  clothing, references, setting — and lowercase sentence-openers and drop
+  parentheticals from appearance text so CLIP reads tags, not prose.
+- The character form's portrait tile is larger (160px) and centered, with the
+  regenerate control beneath it.
+
+### Sampling defaults
+
+- Default chat, roleplay, private replies and character generation to
+  temperature 1.0, top-p 0.9 and top-k 40. A user's saved LLM settings still
+  win, then `chatllm.llm.*`, then these built-in values.
+- Send top-k to OpenAI-compatible servers, which previously never received it.
+- Stop one-to-one chat from forcing temperature 0.7 and top-p 0.95 over the
+  user's settings.
+
+### Private messages
+
+- Let players message one character privately in group chats and roleplays,
+  and let characters take the player aside on their own after a settled round
+  (strict single-result `ConfidantAgent` judgment, with a cooldown in player rounds).
+- Record which characters were present for each shared message. A character's
+  prompt now holds only what it witnessed plus its private threads; narration,
+  agents, turn-taking, search and the group timeline exclude private lines.
+- Stream private replies on a per-player channel, saved before completion, and
+  add a header button with unread count, a side panel (full screen on phones)
+  and a **Message privately** action on character cards.
+- Keep private threads through group edits and regenerations, and block
+  editing, regenerating, deleting and reacting across another player's thread.
+- Keep each player's private conversations apart in a character's prompt, never
+  let a group stop or pause cancel a private reply, recheck presence and access
+  when a queued reply runs, and share the message rate limit.
+- Skip private messages on import so they cannot become shared lines.
+
+### Character portraits
+
+- Render every character portrait at 1024×1024 with the same SDXL prompt from
+  every entry point, so regenerating from a story keeps the first portrait's
+  framing; portraits no longer pick up the story's weather, mood or location.
+- Rebuild the portrait prompt for SDXL: subject first, one head-and-shoulders
+  framing, traits with their nouns, clothing from the appearance, a neutral
+  background and a single quality suffix, with a negative that rejects other
+  framings. Names, backstory and reference panel labels stay out of the text.
+- Cut reference crops only from H3 reference sheets, never from a single SDXL
+  portrait, and apply the H3 avatar/portrait mode prompts that were never read.
 
 ### Documentation and ownership
 

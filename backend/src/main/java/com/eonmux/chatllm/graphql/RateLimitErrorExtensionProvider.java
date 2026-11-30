@@ -1,6 +1,6 @@
 package com.eonmux.chatllm.graphql;
 
-import com.eonmux.chatllm.graphql.resolvers.MutationResolver.RateLimitExceededException;
+import com.eonmux.chatllm.services.MessageRateLimiter.RateLimitExceededException;
 import io.smallrye.graphql.api.ErrorExtensionProvider;
 import jakarta.json.Json;
 import jakarta.json.JsonValue;

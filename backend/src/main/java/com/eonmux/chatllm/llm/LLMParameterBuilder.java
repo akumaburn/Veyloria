@@ -12,6 +12,11 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class LLMParameterBuilder {
 
+    /** Sampling used when neither the user's settings nor the server config give a value. */
+    public static final double DEFAULT_TEMPERATURE = 1.0;
+    public static final double DEFAULT_TOP_P = 0.9;
+    public static final int DEFAULT_TOP_K = 40;
+
     /**
      * Build complete LLM parameters from user settings.
      * Falls back to provided defaults if settings are null.
@@ -33,11 +38,7 @@ public class LLMParameterBuilder {
         params.put("stream", llmSettings.getStream() != null ? llmSettings.getStream() : true);
 
         // Sampling parameters
-        params.put("temperature", llmSettings.getTemperature() != null ? llmSettings.getTemperature() : defaultConfig.getDouble("temperature", 0.7));
-        params.put("top_p", llmSettings.getTopP() != null ? llmSettings.getTopP() : defaultConfig.getDouble("topP", 0.9));
-        // llama.cpp default top_k is 100 (0 disables). Don't silently change sampling
-        // when no setting is provided.
-        params.put("top_k", llmSettings.getTopK() != null ? llmSettings.getTopK() : defaultConfig.getInteger("topK", 100));
+        putSampling(params, llmSettings, defaultConfig);
 
         // Penalty parameters
         params.put("repeat_penalty", llmSettings.getRepeatPenalty() != null ? llmSettings.getRepeatPenalty() : 1.1);
@@ -119,9 +120,7 @@ public class LLMParameterBuilder {
         JsonObject params = new JsonObject();
         params.put("prompt", prompt);
         params.put("stream", true);
-        params.put("temperature", defaultConfig.getDouble("temperature", 0.7));
-        params.put("top_p", defaultConfig.getDouble("topP", 0.9));
-        params.put("top_k", defaultConfig.getInteger("topK", 100));
+        putSampling(params, null, defaultConfig);
         params.put("repeat_penalty", 1.1);
 
         // Preserve -1 (until context full); only cap a positive default.
@@ -151,19 +150,17 @@ public class LLMParameterBuilder {
         params.put("messages", messages);
         params.put("stream", true);
 
+        // top_k is not part of the OpenAI schema, but the OpenAI-compatible
+        // servers this app targets (llama.cpp, vLLM, SGLang) accept it.
+        putSampling(params, llmSettings, defaultConfig);
+
         if (llmSettings == null) {
-            params.put("temperature", defaultConfig.getDouble("temperature", 0.7));
-            params.put("top_p", defaultConfig.getDouble("topP", 0.9));
             int maxTokens = defaultConfig.getInteger("maxTokens", -1);
             if (maxTokens > 0) {
                 params.put("max_tokens", maxTokens);
             }
             return params;
         }
-
-        // Sampling parameters
-        params.put("temperature", llmSettings.getTemperature() != null ? llmSettings.getTemperature() : defaultConfig.getDouble("temperature", 0.7));
-        params.put("top_p", llmSettings.getTopP() != null ? llmSettings.getTopP() : defaultConfig.getDouble("topP", 0.9));
 
         // Penalty parameters (OpenAI uses presence_penalty and frequency_penalty)
         if (llmSettings.getPresencePenalty() != null && llmSettings.getPresencePenalty() != 0.0) {
@@ -236,6 +233,20 @@ public class LLMParameterBuilder {
                 config.getInteger("n_threads"), config.getInteger("main_gpu"));
 
         return config;
+    }
+
+    /**
+     * Temperature, top_p and top_k: the user's setting, else the server
+     * config, else the built-in defaults.
+     */
+    private static void putSampling(JsonObject params, Settings.LLMSettings llmSettings, JsonObject defaultConfig) {
+        Double temperature = llmSettings != null ? llmSettings.getTemperature() : null;
+        Double topP = llmSettings != null ? llmSettings.getTopP() : null;
+        Integer topK = llmSettings != null ? llmSettings.getTopK() : null;
+        params.put("temperature", temperature != null ? temperature
+                : defaultConfig.getDouble("temperature", DEFAULT_TEMPERATURE));
+        params.put("top_p", topP != null ? topP : defaultConfig.getDouble("topP", DEFAULT_TOP_P));
+        params.put("top_k", topK != null ? topK : defaultConfig.getInteger("topK", DEFAULT_TOP_K));
     }
 
     /**

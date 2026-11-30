@@ -21,6 +21,7 @@ Watch the guided tour of Veyloria’s characters, conversations, voices, maps an
 ### Chat
 - Real-time WebSocket messaging with LLM token streaming
 - Single and group character conversations (random, round-robin, weighted turn modes)
+- Private messages inside group scenes: whisper to one character, or be taken aside by one; each character knows only what it witnessed or was told ([private messages](docs/private-messages.md))
 - Multi-user conversations with invitations and role-based permissions
 - Message editing (Base64 encoding), reactions, attachments, search
 - Typing indicators, user presence, session management
@@ -60,6 +61,7 @@ Watch the guided tour of Veyloria’s characters, conversations, voices, maps an
 - Health checks (Kubernetes-compatible)
 - Docker Compose with optional LLM profile
 - Ming Voice Design playback with narrator/character switching ([setup and architecture](docs/voice-playback.md)), markdown rendering, syntax highlighting
+- Voice input: talk instead of typing with the browser's speech recognition (Chrome, Edge, Safari; HTTPS or localhost), with a preview to discard, edit or send each message
 - WebSocket authentication via `connection_init` payload
 - Apollo Client with automatic token refresh and subscriber queue
 - GraphQL DataLoader factory for N+1 query prevention

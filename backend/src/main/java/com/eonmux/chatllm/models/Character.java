@@ -80,7 +80,7 @@ public class Character {
     
     // LLM parameters (new fields)
     @Builder.Default
-    private Double temperature = 0.7;
+    private Double temperature = 1.0;
     @Builder.Default
     private Integer maxTokens = 2000;
     @Builder.Default
@@ -147,7 +147,7 @@ public class Character {
             .greeting("Hello! How can I help you today?")
             .isDefault(true)
             .isPublic(true)
-            .temperature(0.7)
+            .temperature(1.0)
             .maxTokens(2000)
             .topP(0.9)
             .topK(40)

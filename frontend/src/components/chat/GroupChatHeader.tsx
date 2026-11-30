@@ -19,6 +19,7 @@ import { displayAvatar } from '@/lib/avatar';
 import { SwitchTrack } from '@/components/ui/SwitchTrack';
 import type { Character } from '@/graphql/types';
 import { useCharacterCardStore } from '@/stores/characterCardStore';
+import { PrivateMessagesButton } from './private/PrivateMessagesButton';
 
 interface GroupParticipant {
   id: string;
@@ -47,6 +48,14 @@ interface GroupChatHeaderProps {
   /** Roleplay controls: labelled in the action cluster from md up, folded
       into the overflow menu (tools stay visible) on phones. */
   roleplay?: RoleplayHeaderControls;
+  /** Private conversations with single characters; visible at every width. */
+  privateMessages?: PrivateMessagesHeaderControls;
+}
+
+export interface PrivateMessagesHeaderControls {
+  open: boolean;
+  unreadCount: number;
+  onToggle: () => void;
 }
 
 export interface RoleplayHeaderControls {
@@ -80,6 +89,7 @@ export const GroupChatHeader = ({
   isGenerating = false,
   onOpenSettings,
   roleplay,
+  privateMessages,
 }: GroupChatHeaderProps) => {
   const [showParticipants, setShowParticipants] = useState(false);
   const openCharacterCard = useCharacterCardStore((state) => state.openCharacterCard);
@@ -262,6 +272,14 @@ export const GroupChatHeader = ({
           >
             <Settings size={20} />
           </button>
+
+          {privateMessages && (
+            <PrivateMessagesButton
+              open={privateMessages.open}
+              unreadCount={privateMessages.unreadCount}
+              onToggle={privateMessages.onToggle}
+            />
+          )}
 
           {roleplay && (
             <>

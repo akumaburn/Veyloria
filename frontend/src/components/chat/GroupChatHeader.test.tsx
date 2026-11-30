@@ -70,3 +70,20 @@ it('opens a character card from the participants panel', async () => {
 
   expect(useCharacterCardStore.getState().characterId).toBe(rin.id);
 });
+
+it('shows private messages with an unread count at every width', async () => {
+  const user = userEvent.setup();
+  const onToggle = vi.fn();
+  render(<GroupChatHeader {...props} privateMessages={{ open: false, unreadCount: 2, onToggle }} />);
+
+  const button = screen.getByRole('button', { name: 'Private messages, 2 unread' });
+  expect(button).not.toHaveClass('hidden');
+  expect(button).toHaveAttribute('aria-pressed', 'false');
+  await user.click(button);
+  expect(onToggle).toHaveBeenCalledTimes(1);
+});
+
+it('has no private messages button outside a group scene', () => {
+  render(<GroupChatHeader {...props} />);
+  expect(screen.queryByRole('button', { name: /Private messages/ })).not.toBeInTheDocument();
+});

@@ -94,7 +94,24 @@ public class SubscriptionResolver {
         AuthContext auth = graphQLAuthContext.requireAuth();
         String userId = auth.getUserId().toString();
         String channelName = "conversation:" + conversationId + ":message-stream";
+        return streamFrames(channelName, conversationId, userId, false);
+    }
 
+    /**
+     * Stream the caller's private conversations in a group conversation: the
+     * replies (and openings) of characters speaking to this player alone.
+     * Frames carry {@code privateCharacterId}, the character of the thread.
+     */
+    @Subscription
+    public Multi<StreamingMessage> privateMessageStream(@Name("conversationId") String conversationId) {
+        AuthContext auth = graphQLAuthContext.requireAuth();
+        String userId = auth.getUserId().toString();
+        return streamFrames(com.eonmux.chatllm.services.PrivateMessageChannels.stream(conversationId, userId),
+            conversationId, userId, true);
+    }
+
+    private Multi<StreamingMessage> streamFrames(String channelName, String conversationId, String userId,
+                                                 boolean privateThread) {
         // Per-subscriber consumer pattern (matches RoleplaySubscriptionResolver,
         // which streams roleplay events incrementally without issue). The previous
         // shared-consumer optimization interacted poorly with Mutiny emitters and
@@ -146,6 +163,7 @@ public class SubscriptionResolver {
                         .battleId(data.getString("battleId"))
                         .conversationId(conversationId)
                         .generationStats(genStats)
+                        .privateCharacterId(privateThread ? data.getString("characterId") : null)
                         .build();
 
                     try {
