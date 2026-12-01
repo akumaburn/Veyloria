@@ -123,6 +123,9 @@ const CONVERSATION_DETAIL_QUERY = gql`
           description
           avatar
           systemPrompt
+          station
+          stationDomain
+          powerTier
         }
         turnOrder
         responseCount

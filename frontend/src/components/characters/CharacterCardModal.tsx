@@ -219,9 +219,11 @@ function CharacterCardBody({
     { label: 'Gender', value: character.gender },
     {
       label: 'Station',
+      // "World" is the no-domain sentinel: it names no institution.
       value: character.station
         ? `${character.station.charAt(0).toUpperCase()}${character.station.slice(1)}` +
-          (character.stationDomain ? ` of the ${character.stationDomain}` : '')
+          (character.stationDomain && character.stationDomain !== 'World'
+            ? ` of the ${character.stationDomain}` : '')
         : null,
     },
     {

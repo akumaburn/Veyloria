@@ -86,9 +86,14 @@ public final class PowerRules {
         return TIERS.indexOf(canonical) + 1;
     }
 
+    /**
+     * Whole-word match only: a plain substring would read "dr" inside
+     * "children", "high" inside "highland", or "elder" inside "elderly".
+     */
     private static boolean containsAny(String value, Set<String> words) {
-        for (String word : words) {
-            if (value.contains(word)) return true;
+        if (value == null || value.isBlank()) return false;
+        for (String token : value.toLowerCase(Locale.ROOT).split("[^\\p{L}]+")) {
+            if (words.contains(token)) return true;
         }
         return false;
     }

@@ -572,6 +572,9 @@ public class CharacterService {
         character.setHair(row.getString("hair"));
         character.setEyes(row.getString("eyes"));
         character.setNationality(row.getString("nationality"));
+        character.setStation(row.getString("station"));
+        character.setStationDomain(row.getString("stationDomain"));
+        character.setPowerTier(row.getString("powerTier"));
         character.setStrength(row.getInteger("strength"));
         character.setDexterity(row.getInteger("dexterity"));
         character.setConstitution(row.getInteger("constitution"));

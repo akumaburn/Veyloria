@@ -1991,6 +1991,9 @@ public class LLMBridge {
                     character.setHair(row.getString("hair"));
                     character.setEyes(row.getString("eyes"));
                     character.setNationality(row.getString("nationality"));
+                    character.setStation(row.getString("station"));
+                    character.setStationDomain(row.getString("stationDomain"));
+                    character.setPowerTier(row.getString("powerTier"));
                     character.setStrength(row.getInteger("strength"));
                     character.setDexterity(row.getInteger("dexterity"));
                     character.setConstitution(row.getInteger("constitution"));
@@ -4178,6 +4181,9 @@ public class LLMBridge {
         c.setHair(row.getString("hair"));
         c.setEyes(row.getString("eyes"));
         c.setNationality(row.getString("nationality"));
+        c.setStation(row.getString("station"));
+        c.setStationDomain(row.getString("stationDomain"));
+        c.setPowerTier(row.getString("powerTier"));
         c.setStrength(row.getInteger("strength"));
         c.setDexterity(row.getInteger("dexterity"));
         c.setConstitution(row.getInteger("constitution"));
@@ -4403,7 +4409,7 @@ public class LLMBridge {
                   "nationality": "Nationality or people the character's face and features come from, such as Japanese or Elvish (Silvermoon) (2-60 chars)",
                   "station": "Social standing — who defers to whom — one of outcast, commoner, established, prominent, ruler",
                   "stationDomain": "The one institution whose hierarchy the station belongs to, such as Academy, Naval, Guild, Court, Street (2-60 chars)",
-                  "powerTier": "Capability — what they can do — one of weak, capable, seasoned, elite, legendary; must match the attributes and role",
+                  "powerTier": "Capability — what they can do — one of weak, capable, seasoned, elite, legendary; must be plausible for the base attributes and the character's occupation in the description",
                   "strength": "Base Strength (integer 1-20)",
                   "dexterity": "Base Dexterity (integer 1-20)",
                   "constitution": "Base Constitution (integer 1-20)",

@@ -389,6 +389,21 @@ public class CharacterRosterResolver {
         return value.length() <= max ? value : value.substring(0, max).strip();
     }
 
+    /**
+     * The drafted powerTier when it names a real tier, otherwise the tier
+     * the character's own attributes and role imply — the same fallback the
+     * generation path applies, so a hand-edited or older draft cannot save
+     * with capability left unknown.
+     */
+    private static String powerTierOrDerived(JsonObject data) {
+        String canonical = PowerRules.canonical(data.getString("powerTier"));
+        if (canonical != null) return canonical;
+        return PowerRules.derive(attribute(data, "strength"), attribute(data, "dexterity"),
+                attribute(data, "constitution"), attribute(data, "intelligence"),
+                attribute(data, "wisdom"), attribute(data, "charisma"),
+                data.getString("role") + " " + text(data, "description"));
+    }
+
     private static Character character(JsonObject data, UUID ownerId) {
         String now = LocalDateTime.now(ZoneOffset.UTC).toString();
         return Character.builder().id(UUID.randomUUID()).ownerId(ownerId)
@@ -402,7 +417,7 @@ public class CharacterRosterResolver {
                 .station(StationRules.canonical(data.getString("station")) == null
                         ? StationRules.derive(data.getString("role")) : data.getString("station").strip().toLowerCase(Locale.ROOT))
                 .stationDomain(profileText(data, "stationDomain"))
-                .powerTier(PowerRules.canonical(data.getString("powerTier")))
+                .powerTier(powerTierOrDerived(data))
                 .strength(attribute(data, "strength")).dexterity(attribute(data, "dexterity"))
                 .constitution(attribute(data, "constitution")).intelligence(attribute(data, "intelligence"))
                 .wisdom(attribute(data, "wisdom")).charisma(attribute(data, "charisma"))

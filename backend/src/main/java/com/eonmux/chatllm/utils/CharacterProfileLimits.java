@@ -130,10 +130,14 @@ public final class CharacterProfileLimits {
         }
     }
 
-    /** A hierarchy tier must be null or a member of its shared vocabulary. */
+    /**
+     * A hierarchy tier must be null, blank (an absent select value — the
+     * form always sends {@code station: ''}), or a member of its shared
+     * vocabulary.
+     */
     private static void requireTier(Map<String, Object> input, String field, java.util.List<String> values) {
         Object value = input.get(field);
-        if (value == null) return;
+        if (value == null || value.toString().isBlank()) return;
         String text = value.toString().strip().toLowerCase(java.util.Locale.ROOT);
         if (!values.contains(text)) {
             throw new IllegalArgumentException(label(field) + " must be one of: " + String.join(", ", values));

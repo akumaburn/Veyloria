@@ -96,7 +96,7 @@ export type GroupState = 'INITIALIZING' | 'WAITING_FOR_USER' | 'CHARACTER_RESPON
 
 export interface ConversationCharacter {
   id: string;
-  character: Pick<Character, 'id' | 'name' | 'description' | 'avatar' | 'systemPrompt' | 'personality' | 'gender' | 'pronouns' | 'ageYears'>;
+  character: Pick<Character, 'id' | 'name' | 'description' | 'avatar' | 'systemPrompt' | 'personality' | 'gender' | 'pronouns' | 'ageYears' | 'station' | 'stationDomain' | 'powerTier'>;
   joinedAt: string;
   isActive: boolean;
   /** False while the character is offstage; absent on older payloads, which count as present. */

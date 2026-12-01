@@ -267,6 +267,9 @@ public class ConversationResolver {
                     character.setHair(row.getString("hair"));
                     character.setEyes(row.getString("eyes"));
                     character.setNationality(row.getString("nationality"));
+                    character.setStation(row.getString("station"));
+                    character.setStationDomain(row.getString("stationDomain"));
+                    character.setPowerTier(row.getString("powerTier"));
                     character.setStrength(row.getInteger("strength"));
                     character.setDexterity(row.getInteger("dexterity"));
                     character.setConstitution(row.getInteger("constitution"));
@@ -357,6 +360,8 @@ public class ConversationResolver {
                    ch.gender as char_gender, ch.pronouns as char_pronouns, ch.ageYears as char_ageYears,
                    ch.height as char_height, ch.build as char_build, ch.hair as char_hair, ch.eyes as char_eyes,
                    ch.nationality as char_nationality,
+                   ch.station as char_station, ch.stationDomain as char_stationDomain,
+                   ch.powerTier as char_powerTier,
                    ch.strength as char_strength, ch.dexterity as char_dexterity,
                    ch.constitution as char_constitution, ch.intelligence as char_intelligence,
                    ch.wisdom as char_wisdom, ch.charisma as char_charisma,
@@ -405,6 +410,9 @@ public class ConversationResolver {
                     character.setHair(row.getString("char_hair"));
                     character.setEyes(row.getString("char_eyes"));
                     character.setNationality(row.getString("char_nationality"));
+                    character.setStation(row.getString("char_station"));
+                    character.setStationDomain(row.getString("char_stationDomain"));
+                    character.setPowerTier(row.getString("char_powerTier"));
                     character.setStrength(row.getInteger("char_strength"));
                     character.setDexterity(row.getInteger("char_dexterity"));
                     character.setConstitution(row.getInteger("char_constitution"));

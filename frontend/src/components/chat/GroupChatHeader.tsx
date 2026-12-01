@@ -34,8 +34,10 @@ interface GroupParticipant {
 function standingLabel(character: Character): string {
   const parts: string[] = [];
   if (character.station) {
+    // "World" is the no-domain sentinel: it names no institution.
     parts.push(character.station.charAt(0).toUpperCase() + character.station.slice(1) +
-      (character.stationDomain ? ` · ${character.stationDomain}` : ''));
+      (character.stationDomain && character.stationDomain !== 'World'
+        ? ` · ${character.stationDomain}` : ''));
   }
   if (character.powerTier) {
     parts.push(character.powerTier.charAt(0).toUpperCase() + character.powerTier.slice(1));

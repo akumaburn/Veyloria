@@ -24,14 +24,14 @@ public final class StationRules {
     /** Role words that mark the top of a hierarchy. */
     private static final Set<String> RULER_WORDS = Set.copyOf(List.of(
             "king", "queen", "prince", "princess", "emperor", "empress", "ruler",
-            "lord", "lady", "baron", "countess", "duke", "duchess", "governor",
+            "lord", "lady", "baron", "count", "countess", "duke", "duchess", "governor",
             "president", "chancellor", "headmaster", "headmistress", "dean",
             "admiral", "captain", "commander", "chief", "priestess", "archpriest",
             "sheriff", "minister", "bishop", "abbot", "abbess"));
 
     /** Role words that mark the trusted middle. */
     private static final Set<String> ESTABLISHED_WORDS = Set.copyOf(List.of(
-            "professor", "lecturer", "doctor", "dr", "officer", "sergeant",
+            "professor", "lecturer", "doctor", "officer", "sergeant",
             "lieutenant", "merchant", "guild", "priest", "scholar", "artisan",
             "innkeeper", "blacksmith", "physician", "magistrate", "secretary"));
 
@@ -84,9 +84,14 @@ public final class StationRules {
         return Character.toUpperCase(canonical.charAt(0)) + canonical.substring(1);
     }
 
+    /**
+     * Whole-word match only: a plain substring would read "count" inside
+     * "accountant" or "elder" inside "elderly".
+     */
     private static boolean containsAny(String value, Set<String> words) {
-        for (String word : words) {
-            if (value.contains(word)) return true;
+        if (value == null || value.isBlank()) return false;
+        for (String token : value.toLowerCase(Locale.ROOT).split("[^\\p{L}]+")) {
+            if (words.contains(token)) return true;
         }
         return false;
     }

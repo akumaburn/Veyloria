@@ -29,6 +29,15 @@ class PowerRulesTest {
         assertEquals("capable", PowerRules.derive(null, null, null, null, null, null, "Innkeeper"));
     }
 
+    @Test void wordsOnlyMatchWhole() {
+        // "master" inside "headmaster" or "high" inside "highland" must not
+        // strengthen a weak character.
+        assertEquals("capable", PowerRules.derive(11, 11, 11, 11, 11, 11, "Highland shepherd"));
+        // "aide" is a weak word whole; "headmaster" is not in the power set.
+        assertEquals("weak", PowerRules.derive(11, 11, 11, 11, 11, 11, "Headmaster's aide"));
+        assertEquals("elite", PowerRules.derive(15, 15, 15, 15, 15, 15, "Master of the guild"));
+    }
+
     @Test void orderingAndPromotion() {
         assertEquals(5, PowerRules.rank("legendary"));
         assertEquals(0, PowerRules.rank("nonsense"));

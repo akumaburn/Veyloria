@@ -81,8 +81,10 @@ public final class CharacterFacts {
         if (nationality != null) parts.add("nationality " + nationality);
         String station = text(profile, "station");
         if (station != null) {
+            // "World" is the no-domain sentinel: it names no institution.
             String domain = text(profile, "stationDomain");
-            parts.add("station " + station + (domain == null ? "" : " in " + domain));
+            boolean hasDomain = domain != null && !"World".equalsIgnoreCase(domain);
+            parts.add("station " + station + (hasDomain ? " in " + domain : ""));
         }
         String power = text(profile, "powerTier");
         if (power != null) parts.add("power " + power);

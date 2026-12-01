@@ -34,6 +34,18 @@ class StationRulesTest {
         assertNull(StationRules.next(null));
     }
 
+    @Test void wordsOnlyMatchWhole() {
+        // Substrings of other words must not trigger a station.
+        assertEquals("commoner", StationRules.derive("Landlord of the inn"));
+        assertEquals("commoner", StationRules.derive("Children's storyteller"));
+        assertEquals("commoner", StationRules.derive("Elderly gardener"));
+        assertEquals("commoner", StationRules.derive("Accountant"));
+        assertEquals("commoner", StationRules.derive("Highland shepherd"));
+        // Whole words still do.
+        assertEquals("ruler", StationRules.derive("Count of the march"));
+        assertEquals("established", StationRules.derive("Doctor of physick"));
+    }
+
     @Test void displayCapitalizes() {
         assertEquals("Prominent", StationRules.display("prominent"));
         assertEquals("Shipwright", StationRules.display("Shipwright"));

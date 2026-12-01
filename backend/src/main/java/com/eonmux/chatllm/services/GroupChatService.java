@@ -1509,6 +1509,9 @@ public class GroupChatService {
                     ch.setHair(row.getString("hair"));
                     ch.setEyes(row.getString("eyes"));
                     ch.setNationality(row.getString("nationality"));
+                    ch.setStation(row.getString("station"));
+                    ch.setStationDomain(row.getString("stationDomain"));
+                    ch.setPowerTier(row.getString("powerTier"));
                     ch.setStrength(row.getInteger("strength"));
                     ch.setDexterity(row.getInteger("dexterity"));
                     ch.setConstitution(row.getInteger("constitution"));
